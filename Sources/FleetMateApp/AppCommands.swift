@@ -225,11 +225,11 @@ struct FleetMateCommands: Commands {
                 Button("Terminal Split View") {
                     AgentTerminalDock.splitView(appState.terminals, defaultLaunch: appState.agentDefaultLaunch)
                 }
-                Button("New Terminal Session") { appState.terminals.open(appState.agentDefaultLaunch) }
+                Button("New Terminal Session") { appState.terminals.open(appState.agentDefaultLaunch, origin: .person) }
                     .keyboardShortcut("t", modifiers: .command)
                 Button("Terminal Full Window") {
                     let terminals = appState.terminals
-                    if terminals.selected == nil { terminals.open(appState.agentDefaultLaunch) }
+                    if terminals.selected == nil { terminals.open(appState.agentDefaultLaunch, origin: .person) }
                     terminals.lanes.showDock()
                     terminals.isMaximized.toggle()
                 }

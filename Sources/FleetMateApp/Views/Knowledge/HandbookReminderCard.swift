@@ -127,6 +127,6 @@ struct HandbookReminderCard: View {
         let base = agent.split(separator: " ").first.map(String.init) ?? "claude"
         let command = (base == "claude" || base == "codex" ? base : "claude") + " " + ShellQuote.quote(prompt)
         let handbookRepo = appState.agentRepos.first { $0.lowercased().hasSuffix("/handbook") }
-        appState.terminals.open(AgentLaunch(command: command, directory: handbookRepo))
+        appState.terminals.open(AgentLaunch(command: command, directory: handbookRepo), origin: .person)
     }
 }

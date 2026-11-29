@@ -175,11 +175,9 @@ public enum CommandLibrary {
                         message: "trust stated as \(cmd.trustLevel.rawValue) but the command reads as \(cmd.inferredTrust.rawValue)"))
                 }
                 if let template = PlaceholderTemplate.detect(label: cmd.label, command: cmd.command) {
-                    for placeholder in template.placeholders where PlaceholderTemplate.isSensitive(placeholder) {
-                        if !cmd.command.contains("'\(placeholder)'") && !cmd.command.contains("\"\(placeholder)\"") {
-                            issues.append(CommandAuditIssue(severity: .info, category: cat.name, label: cmd.label,
-                                message: "\(placeholder) is bare; it will be single-quoted at run time"))
-                        }
+                    if let refusal = template.refusal {
+                        issues.append(CommandAuditIssue(severity: .error, category: cat.name, label: cmd.label,
+                            message: refusal.errorDescription ?? "placeholders can't be filled in"))
                     }
                 }
             }

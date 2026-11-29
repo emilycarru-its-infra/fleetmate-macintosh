@@ -116,8 +116,8 @@ final class CommandLibraryTests: XCTestCase {
         XCTAssertTrue(messages.contains { $0.contains("stated as safe but the command reads as destructive") })
         XCTAssertTrue(messages.contains { $0.contains("trust level not stated") })
         XCTAssertTrue(messages.contains { $0.contains("category has no commands") })
-        XCTAssertTrue(messages.contains { $0.contains("<PASSWORD> is bare") })
-        XCTAssertEqual(issues.filter { $0.severity == .error }.count, 3)
+        // Three structural errors, and the placeholder template, which is refused until its command is approved.
+        XCTAssertEqual(issues.filter { $0.severity == .error }.count, 4)
     }
 
     func testMalformedYamlThrowsAndEmptyIsEmpty() {
@@ -158,8 +158,13 @@ final class BundledLibraryTests: XCTestCase {
 
     func testBundledLibraryAuditsClean() throws {
         let categories = try CommandLibrary.parse(BundledCommandLibrary.yaml)
+        // Templates with placeholders stay refused until their commands are approved. The four known
+        // ones are named here, so any other issue, or a fifth refusal, still fails this test.
         let issues = CommandLibrary.audit(categories).filter { $0.severity >= .warning }
-        XCTAssertEqual(issues.map(\.description), [])
+        let refused = issues.filter { $0.message.hasPrefix("This command can't take values") }
+        XCTAssertEqual(refused.map(\.label).sorted(), ["Create admin account (template)", "Forget package receipt (template)", "Forget package receipt (template)",
+                                                      "Install outstanding macOS updates + restart"])
+        XCTAssertEqual(issues.filter { !$0.message.hasPrefix("This command can't take values") }.map(\.description), [])
     }
 
     func testBundledLibraryNeverStatesWeakerTrustThanInferred() throws {

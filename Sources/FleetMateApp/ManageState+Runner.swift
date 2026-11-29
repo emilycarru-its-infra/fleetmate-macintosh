@@ -96,34 +96,63 @@ extension ManageState {
         results = [:]
     }
 
-    /// The checked machines that answered the scan; what a run targets.
-    private var runTargets: [CommandRunner.Target] {
-        onlineSelectedComputers.compactMap { computer in
-            guard let ip = ipFor(computer) else { return nil }
-            return CommandRunner.Target(computer: computer, ip: ip)
-        }
-    }
-
     private func makeRunner() -> CommandRunner {
         CommandRunner(executor: makeExecutor(), concurrency: max(1, config.probeConcurrency), username: config.resolvedSshUser, timeout: 300)
     }
 
-    /// Run whatever is picked or typed on the selected online machines.
-    func startCommand() {
-        let command = resolvedCommandString
-        guard !command.isEmpty else { return }
-        run(script: command, label: selectedCommand?.label ?? command, recordHistory: true)
+    /// The machines a run would use right now, as they would be connected to: id, name,
+    /// address, user and port. A selected online machine with no address is listed apart, and
+    /// stops the whole run; it is never left out quietly.
+    func currentSnapshot() -> TargetSnapshot {
+        let user = config.resolvedSshUser
+        let port = config.toSecureShellConfig().port
+        var targets: [ConfirmedTarget] = []
+        var unresolved: [String] = []
+        for computer in onlineSelectedComputers {
+            if let address = ipFor(computer), !address.isEmpty {
+                targets.append(ConfirmedTarget(computer: computer, address: address, user: user, port: port))
+            } else {
+                unresolved.append(computer.displayName)
+            }
+        }
+        return TargetSnapshot(targets: targets, unresolved: unresolved)
     }
 
-    /// Run a literal script, for quick actions, placeholders and history.
-    func runQuickCommand(_ script: String, label: String, recordHistory: Bool = true) {
-        run(script: script, label: label, recordHistory: recordHistory)
+    /// Run text fixed in the app that was not confirmed on a list of machines. Text with
+    /// placeholders that nothing filled in, or with hidden values, is refused. Filled-in
+    /// templates never use this; they run through `run(_:)`.
+    @discardableResult
+    func runTypedCommand(_ script: String, label: String, recordHistory: Bool = true) -> RunAttempt {
+        if let reason = RunText.refusal(for: script) {
+            dbg.warn("Refused to run \(label): \(reason)", category: "manage")
+            return .refused(reason)
+        }
+        guard !isRunning else { return .alreadyRunning }
+        let snapshot = currentSnapshot()
+        if let problem = snapshot.problem { return .refused(problem) }
+        start(script: script, label: label, recordHistory: recordHistory, targets: snapshot.targets.map(\.runnerTarget))
+        return .ready
     }
 
-    private func run(script: String, label: String, recordHistory: Bool) {
-        guard !isRunning else { return }
-        let targets = runTargets
-        guard !targets.isEmpty else { return }
+    /// Run what was confirmed, on the machines and addresses it was confirmed for, after
+    /// checking again, in this same call, that nothing changed. Nothing runs unless the result
+    /// is `.ready`, and what runs is the saved list, not a list read again.
+    @discardableResult
+    func run(_ confirmed: ConfirmedRun) -> RunAttempt {
+        let attempt = confirmed.attempt(isRunning: isRunning, current: currentSnapshot())
+        guard attempt == .ready else { return attempt }
+        let targets = confirmed.targets.map(\.runnerTarget)
+        switch confirmed.payload {
+        case .package(let path, let name):
+            install(packagePath: path, name: name, targets: targets)
+        case .typed, .filled:
+            start(script: confirmed.script, label: confirmed.label, recordHistory: confirmed.recordHistory, targets: targets)
+        }
+        return .ready
+    }
+
+    private func start(script: String, label: String, recordHistory: Bool, targets: [CommandRunner.Target]) {
+        guard !isRunning, !targets.isEmpty else { return }
         if recordHistory { addToHistory(label: label, command: script) }
         beginRun(targets: targets, label: label)
         let runner = makeRunner()
@@ -135,16 +164,13 @@ extension ManageState {
         }
     }
 
-    /// Copy a package to the selected online machines and install it.
-    func installPackage(at url: URL) {
-        guard !isRunning else { return }
-        let targets = runTargets
-        guard !targets.isEmpty else { return }
-        let label = "Install \(url.lastPathComponent)"
-        addToHistory(label: label, command: "installer -pkg \(url.lastPathComponent) -target /")
+    /// Copy a package to the confirmed machines and install it.
+    private func install(packagePath path: String, name: String, targets: [CommandRunner.Target]) {
+        guard !isRunning, !targets.isEmpty else { return }
+        let label = "Install \(name)"
+        addToHistory(label: label, command: "installer -pkg \(name) -target /")
         beginRun(targets: targets, label: label)
         let runner = makeRunner()
-        let path = url.path
         runTask = Task { [weak self] in
             await runner.installPackage(localPath: path, on: targets) { event in
                 Task { @MainActor [weak self] in self?.apply(event) }

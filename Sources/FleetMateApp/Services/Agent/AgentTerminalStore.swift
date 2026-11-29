@@ -164,7 +164,11 @@ final class AgentTerminalStore: ObservableObject {
                                  // worked in notifies about it.
                                  isLaneShared: { lane in
                                      AgentAppsRepoRegistry.loadCurrent()?.isShared(directory: lane.directory?.path) ?? false
-                                 }),
+                                 },
+                                 // The agent workspace is FleetMate's own folder, so the New
+                                 // Session menus start the default agent there in one click.
+                                 mainFolder: AgentWorkspace().root,
+                                 mainFolderName: "FleetMate"),
             backends: [CommandLaneBackend(id: Self.followsDefaultID, displayName: "Default Agent", command: "")],
             statusFeed: LaneStatusFeed(sources: [ClaudeAgentsStatusSource()].compactMap { $0 },
                                        presenceSources: [TmuxPresenceSource()]))

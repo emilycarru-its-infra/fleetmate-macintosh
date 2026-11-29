@@ -423,9 +423,7 @@ public class TdxSsoLoginViewModel: NSObject, ObservableObject {
     /// and click "Next" to proceed through SSO.
     private static func entraAutoLoginScript(upn: String) -> String {
         // Escape the UPN for safe embedding in JavaScript
-        let escapedUpn = upn
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
+        let upnLiteral = Quoting.javaScriptString(upn)
 
         return """
         (function() {
@@ -446,7 +444,7 @@ public class TdxSsoLoginViewModel: NSObject, ObservableObject {
                 // "aws-adoe@example.edu" contains "adoe@example.edu"
                 // and sorts first, so a contains() check signs into TDX as the
                 // AWS identity and every API call comes back 403.
-                var wanted = '\(escapedUpn)'.toLowerCase();
+                var wanted = \(upnLiteral).toLowerCase();
                 var tiles = document.querySelectorAll('[role="button"], [role="link"], .table, div[data-test-id], small');
                 for (var i = 0; i < tiles.length; i++) {
                     var txt = (tiles[i].textContent || '').toLowerCase();
@@ -467,12 +465,12 @@ public class TdxSsoLoginViewModel: NSObject, ObservableObject {
 
                 // Set the value using native input setter to trigger React/Angular change detection
                 var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                nativeSetter.call(input, '\(escapedUpn)');
+                nativeSetter.call(input, \(upnLiteral));
                 input.dispatchEvent(new Event('input', { bubbles: true }));
                 input.dispatchEvent(new Event('change', { bubbles: true }));
 
                 filled = true;
-                console.log('[FleetMate] Auto-filled username: \(escapedUpn)');
+                console.log('[FleetMate] Auto-filled username: ' + \(upnLiteral));
 
                 // Click the Next button after a brief delay for the form to process
                 setTimeout(function() {

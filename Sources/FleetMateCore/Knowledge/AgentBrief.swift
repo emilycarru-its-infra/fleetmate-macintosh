@@ -339,7 +339,7 @@ public enum AgentBrief {
     }
 
     public static func shellQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        Quoting.shellSingleQuoted(s)
     }
 }
 

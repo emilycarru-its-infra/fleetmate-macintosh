@@ -9,7 +9,7 @@ public struct TicketInboxScope: Equatable, Sendable {
     public init?(ticketEndpoint: String, personUid: String) {
         guard let serviceKey = Self.serviceKey(ticketEndpoint: ticketEndpoint) else { return nil }
         let person = personUid.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !person.isEmpty, !person.contains("/"), !person.contains("\\"),
+        guard !person.isEmpty, !person.unicodeScalars.contains("/"), !person.unicodeScalars.contains("\\"),
               person != ".", person != ".." else { return nil }
         self.serviceKey = serviceKey
         self.personUid = person.lowercased()

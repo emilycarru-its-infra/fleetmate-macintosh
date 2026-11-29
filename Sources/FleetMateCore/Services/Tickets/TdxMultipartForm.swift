@@ -61,8 +61,7 @@ public struct TdxMultipartForm: Equatable, Sendable {
     }
 
     private static func quoted(_ value: String) -> String {
-        value.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
+        Quoting.backslashing(["\\", "\""], in: value)
     }
 }
 

@@ -166,7 +166,7 @@ public struct AzeGraphTransport: GraphTransport {
     }
 
     static func shellSingleQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        Quoting.shellSingleQuoted(value)
     }
 
     /// Send a request as an explicitly chosen domain's managed identity, bypassing

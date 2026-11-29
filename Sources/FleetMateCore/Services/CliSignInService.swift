@@ -75,7 +75,7 @@ public enum CliSignIn {
         let script = """
         #!/bin/zsh
         echo "FleetMate: signing in to GitHub…"
-        exec "\(gh)" auth login --hostname github.com --git-protocol https --web
+        exec \(Quoting.shellSingleQuoted(gh)) auth login --hostname github.com --git-protocol https --web
         """
 
         let url = FileManager.default.temporaryDirectory

@@ -231,12 +231,14 @@ public enum RepoDiscovery {
     /// A relative or absolute local path, and nothing that could reach the
     /// network, a device or another expansion.
     static func isPlainLocalPath(_ path: String) -> Bool {
-        guard !path.isEmpty, !path.contains("\u{0}") else { return false }
-        if path.contains("\\") { return false }
-        if path.hasPrefix("//") || path.hasPrefix("~") || path.contains("$") || path.contains("%") { return false }
+        guard !path.isEmpty, !path.unicodeScalars.contains("\u{0}") else { return false }
+        let plain = Quoting.strippingMarks(path)
+        let scalars = plain.unicodeScalars
+        if scalars.contains("\\") { return false }
+        if Quoting.hasPrefix(plain, "//") || scalars.first == "~" || scalars.contains("$") || scalars.contains("%") { return false }
         // A colon before the first slash is a scheme (`vscode-remote:`,
         // `file:`) or a drive letter: neither is a local Mac path.
-        if let colon = path.firstIndex(of: ":"), path.firstIndex(of: "/").map({ colon < $0 }) ?? true { return false }
+        if let colon = scalars.firstIndex(of: ":"), scalars.firstIndex(of: "/").map({ colon < $0 }) ?? true { return false }
         return true
     }
 

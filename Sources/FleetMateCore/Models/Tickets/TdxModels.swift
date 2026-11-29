@@ -655,17 +655,12 @@ public struct TdxFeedReplyRequest: Codable, Equatable {
     /// Plain text as the HTML TDX expects: markup characters escaped, line
     /// breaks as `<br />`.
     public static func html(fromPlainText text: String) -> String {
+        let unified = text.replacingOccurrences(of: "\r\n", with: "\n", options: .literal)
         var escaped = ""
-        escaped.reserveCapacity(text.count)
-        for character in text.replacingOccurrences(of: "\r\n", with: "\n") {
-            switch character {
-            case "&": escaped += "&amp;"
-            case "<": escaped += "&lt;"
-            case ">": escaped += "&gt;"
-            case "\"": escaped += "&quot;"
-            case "'": escaped += "&#39;"
+        for scalar in Quoting.htmlEscaped(unified).unicodeScalars {
+            switch scalar {
             case "\n", "\r": escaped += "<br />"
-            default: escaped.append(character)
+            default: escaped.unicodeScalars.append(scalar)
             }
         }
         return escaped

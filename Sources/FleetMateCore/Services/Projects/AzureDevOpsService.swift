@@ -194,7 +194,7 @@ public class AzureDevOpsService {
             throw AzDevOpsError.notLoggedIn
         }
 
-        guard path.hasPrefix("/") && !path.hasPrefix("//") else {
+        guard Self.isRootedRequestPath(path) else {
             throw AzDevOpsError.invalidUrl(path)
         }
 
@@ -857,6 +857,11 @@ public class AzureDevOpsService {
     public func setSsoToken(_ token: String, expiry: Date, userId: String?, userName: String?) {
         setBearerToken(token, expiry: expiry)
     }
+    /// A request path that starts with one slash and stays on the organisation's host.
+    static func isRootedRequestPath(_ path: String) -> Bool {
+        Quoting.hasPrefix(path, "/") && !Quoting.hasPrefix(path, "//") && !Quoting.hasPrefix(Quoting.strippingMarks(path), "//")
+    }
+
     public func clearSsoToken() { clearBearerToken() }
 
 // MARK: - WIQL Escaping
@@ -864,7 +869,7 @@ public class AzureDevOpsService {
     /// Escape a value for safe inclusion in a WIQL string literal.
     /// WIQL uses single-quoted strings; escape `'` as `''`.
     public func escapeWiql(_ value: String) -> String {
-        value.replacingOccurrences(of: "'", with: "''")
+        Quoting.doublingApostrophes(value)
     }
 
     // MARK: - Work Item Comments

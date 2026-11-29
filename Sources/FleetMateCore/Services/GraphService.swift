@@ -165,7 +165,7 @@ public class GraphService {
     public func getMacOSLocalAdminCredential(
         serialNumber: String
     ) async throws -> MacOSLocalAdminCredential {
-        let escapedSerialNumber = serialNumber.replacingOccurrences(of: "'", with: "''")
+        let escapedSerialNumber = Quoting.doublingApostrophes(serialNumber)
         let devices = try await getManagedDevices(
             filter: "serialNumber eq '\(escapedSerialNumber)'",
             limit: 2

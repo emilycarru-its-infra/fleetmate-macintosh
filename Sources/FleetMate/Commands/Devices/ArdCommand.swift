@@ -536,14 +536,20 @@ private var localAdminAccount: String {
     ProcessInfo.processInfo.environment["FLEETMATE_ADMIN_ACCOUNT"] ?? "admin"
 }
 
+/// The script, or a clear stop when the account name is empty.
+private func adminScript(_ script: String?) throws -> String {
+    guard let script else {
+        print("[ERROR] FLEETMATE_ADMIN_ACCOUNT is set but empty. Set it to the account name, or unset it to use admin.".red)
+        throw ExitCode.failure
+    }
+    return script
+}
+
 struct ArdSecuritySshdSubcommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "sshd", abstract: "Check sshd config for known admin entries")
     @OptionGroup var targeting: ArdTargetOptions
     func run() async throws {
-        try await ArdRunner.run(
-            script: "cat /etc/ssh/sshd_config | grep \(localAdminAccount)",
-            targeting: targeting
-        )
+        try await ArdRunner.run(script: try adminScript(LocalAdminCommand.sshdConfig(account: localAdminAccount)), targeting: targeting)
     }
 }
 
@@ -567,10 +573,7 @@ struct ArdSecurityFindAdminSubcommand: AsyncParsableCommand {
     )
     @OptionGroup var targeting: ArdTargetOptions
     func run() async throws {
-        try await ArdRunner.run(
-            script: "ls /Users | grep \(localAdminAccount); dscl . -read /Users | grep \(localAdminAccount)",
-            targeting: targeting
-        )
+        try await ArdRunner.run(script: try adminScript(LocalAdminCommand.find(account: localAdminAccount)), targeting: targeting)
     }
 }
 
@@ -670,7 +673,7 @@ struct ArdMunkiManifestSubcommand: AsyncParsableCommand {
     var manifest: String
     func run() async throws {
         // Note: MunkiPreflight takes priority if present
-        let script = "defaults write /Library/Preferences/ManagedInstalls ClientIdentifier \"\(manifest)\""
+        let script = ManagedInstallsCommand.setClientIdentifier(manifest)
         try await ArdRunner.run(script: script, targeting: targeting)
     }
 }

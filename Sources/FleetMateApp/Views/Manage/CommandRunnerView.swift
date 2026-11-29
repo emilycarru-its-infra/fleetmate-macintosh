@@ -5,32 +5,40 @@ import FleetMateCore
 /// Pick a library command or type one, see its trust, and run it on the
 /// selected online machines. Caution and destructive commands confirm
 /// first; placeholders prompt for their values.
+/// A run waiting on the operator's confirmation. It holds everything confirmed, so nothing
+/// is read again from the selection or the typed text when it runs.
+struct PendingRun: Identifiable {
+    let id = UUID()
+    let confirmed: ConfirmedRun
+    /// The machines changed after the operator last saw them.
+    let reconfirm: Bool
+    /// Why a run that was ready to start did not, shown when the sheet opens.
+    var notice: String? = nil
+}
+
 struct CommandToolbar: View {
     @ObservedObject var manage: ManageState
     @State private var showAddSheet = false
     @State private var showEditSheet = false
     @State private var showHistoryPopover = false
     @State private var placeholderTemplate: PlaceholderTemplate?
+    /// The trust level of the command the sheet was opened for, fixed when it opened.
+    @State private var placeholderTrust: CommandTrustLevel = .destructive
+    /// The machines that were selected when the sheet opened.
+    @State private var placeholderTargets: TargetSnapshot?
     @State private var pendingRun: PendingRun?
-
-    /// A run waiting on the operator's confirmation.
-    struct PendingRun: Identifiable {
-        let id = UUID()
-        let label: String
-        let script: String
-        let trust: CommandTrustLevel
-        let recordHistory: Bool
-    }
+    /// A confirmation to show once the values sheet has finished closing.
+    @State private var pendingAfterSheet: PendingRun?
 
     private var selectedCount: Int { manage.selectedComputerIDs.count }
     private var selectedOnlineCount: Int { manage.onlineSelectedComputers.count }
 
     private var canRun: Bool {
-        !manage.isRunning && !manage.resolvedCommandString.isEmpty && selectedOnlineCount > 0
+        !manage.isRunning && CommandSelection.commandToRun(custom: manage.customCommand, selected: manage.selectedCommand) != nil && selectedOnlineCount > 0
     }
 
     private var runDisabledReason: String {
-        if manage.resolvedCommandString.isEmpty { return "Choose a command or type one." }
+        if CommandSelection.commandToRun(custom: manage.customCommand, selected: manage.selectedCommand) == nil { return "Choose a command or type one." }
         if selectedCount == 0 { return "Select at least one machine." }
         if selectedOnlineCount == 0 { return "The selected machines are offline." }
         if manage.isRunning { return "A run is already in progress." }
@@ -53,26 +61,16 @@ struct CommandToolbar: View {
         .sheet(isPresented: $showAddSheet) {
             CommandEditorSheet(manage: manage, mode: .add(defaultCategoryID: manage.selectedCategoryID), isPresented: $showAddSheet)
         }
-        .sheet(item: $placeholderTemplate) { template in
-            PlaceholderSheet(template: template) { resolved in
-                let trust = manage.selectedCommand?.trustLevel ?? CommandTrustLevel.inferred(from: resolved)
-                requestRun(label: template.label, script: resolved, trust: trust, recordHistory: !template.hasSensitive)
+        .sheet(item: $placeholderTemplate, onDismiss: {
+            if let next = pendingAfterSheet { pendingAfterSheet = nil; pendingRun = next }
+        }) { template in
+            PlaceholderSheet(template: template) { filled in
+                requestRun(payload: .filled(filled), label: template.label, trust: placeholderTrust,
+                           recordHistory: !template.hasMasked, seenTargets: placeholderTargets, afterSheet: true)
             }
         }
-        .confirmationDialog(
-            pendingRun.map { "\($0.trust.warningTitle) \($0.label)" } ?? "Run command?",
-            isPresented: Binding(get: { pendingRun != nil }, set: { if !$0 { pendingRun = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let run = pendingRun {
-                Button("Run on \(selectedOnlineCount) machine\(selectedOnlineCount == 1 ? "" : "s")", role: run.trust == .destructive ? .destructive : nil) {
-                    manage.runQuickCommand(run.script, label: run.label, recordHistory: run.recordHistory)
-                    pendingRun = nil
-                }
-            }
-            Button("Cancel", role: .cancel) { pendingRun = nil }
-        } message: {
-            if let run = pendingRun { Text(run.trust.warningMessage) }
+        .sheet(item: $pendingRun) { run in
+            RunConfirmationSheet(manage: manage, initial: run)
         }
     }
 
@@ -107,7 +105,7 @@ struct CommandToolbar: View {
             .disabled(manage.selectedCategory == nil)
 
             if let command = manage.selectedCommand {
-                TrustBadge(level: command.trustLevel)
+                TrustBadge(level: command.effectiveTrust)
                 Text(command.command)
                     .appFont(.footnote, design: .monospaced)
                     .foregroundStyle(.secondary)
@@ -155,7 +153,10 @@ struct CommandToolbar: View {
                 .buttonStyle(.borderless)
                 .help("Command history")
                 .autoClosingPopover(isPresented: $showHistoryPopover, arrowEdge: .bottom) {
-                    CommandHistoryPopover(manage: manage, isPresented: $showHistoryPopover)
+                    CommandHistoryPopover(manage: manage, isPresented: $showHistoryPopover) { confirmed in
+                        showHistoryPopover = false
+                        DispatchQueue.main.async { pendingRun = PendingRun(confirmed: confirmed, reconfirm: false) }
+                    }
                 }
 
             if manage.isRunning {
@@ -191,22 +192,37 @@ struct CommandToolbar: View {
     // MARK: - Run flow
 
     private func runRequested() {
-        let script = manage.resolvedCommandString
-        guard !script.isEmpty else { return }
-        let label = manage.selectedCommand?.label ?? script
-        if let template = PlaceholderTemplate.detect(label: label, command: script) {
+        guard let run = CommandSelection.commandToRun(custom: manage.customCommand, selected: manage.selectedCommand) else { return }
+        if let template = PlaceholderTemplate.detect(label: run.label, command: run.script) {
+            placeholderTrust = run.trust
+            placeholderTargets = manage.currentSnapshot()
             placeholderTemplate = template
             return
         }
-        let trust = manage.selectedCommand?.trustLevel ?? CommandTrustLevel.inferred(from: script)
-        requestRun(label: label, script: script, trust: trust, recordHistory: true)
+        requestRun(payload: .typed(run.script), label: run.label, trust: run.trust, recordHistory: true, seenTargets: nil)
     }
 
-    private func requestRun(label: String, script: String, trust: CommandTrustLevel, recordHistory: Bool) {
-        if trust == .safe {
-            manage.runQuickCommand(script, label: label, recordHistory: recordHistory)
-        } else {
-            pendingRun = PendingRun(label: label, script: script, trust: trust, recordHistory: recordHistory)
+    private func requestRun(payload: ConfirmedRun.Payload, label: String, trust: CommandTrustLevel, recordHistory: Bool,
+                            seenTargets: TargetSnapshot?, afterSheet: Bool = false) {
+        let now = manage.currentSnapshot()
+        let confirmed: ConfirmedRun
+        switch payload {
+        case .typed(let script): confirmed = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: recordHistory, targets: now.targets)
+        case .filled(let command): confirmed = ConfirmedRun(filled: command, label: label, trust: trust, recordHistory: recordHistory, targets: now.targets)
+        case .package: return
+        }
+        let decision = RunDecision.decide(trust: trust, filled: confirmed.isFilled, seen: seenTargets, current: now)
+        switch decision {
+        case .runNow:
+            let attempt = manage.run(confirmed)
+            if attempt != .ready {
+                // Nothing started. Say why, with the full details, instead of dropping it.
+                let next = PendingRun(confirmed: confirmed, reconfirm: attempt == .machinesChanged, notice: attempt.message)
+                if afterSheet { pendingAfterSheet = next } else { pendingRun = next }
+            }
+        case .confirm, .reconfirm:
+            let next = PendingRun(confirmed: confirmed, reconfirm: decision == .reconfirm)
+            if afterSheet { pendingAfterSheet = next } else { pendingRun = next }
         }
     }
 }
@@ -236,11 +252,117 @@ struct TrustBadge: View {
     }
 }
 
+// MARK: - Confirmation
+
+/// Shows exactly what will run and where, and runs exactly that. The command text, the
+/// label, the trust level and the machines with their addresses are all taken from one saved
+/// value. If the machines change while it is open, nothing runs and the new list is shown to
+/// confirm again, in this same sheet.
+struct RunConfirmationSheet: View {
+    @ObservedObject var manage: ManageState
+    @State private var confirmed: ConfirmedRun
+    @State private var reconfirm: Bool
+    @State private var notice: String?
+    @Environment(\.dismiss) private var dismiss
+
+    init(manage: ManageState, initial: PendingRun) {
+        self.manage = manage
+        _confirmed = State(initialValue: initial.confirmed)
+        _reconfirm = State(initialValue: initial.reconfirm)
+        _notice = State(initialValue: initial.notice)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(confirmed.trust.warningTitle).appFont(.headline)
+            Text(confirmed.trust.warningMessage).appFont(.callout).foregroundStyle(.secondary)
+            Text("Label: \(confirmed.labelDisplay)").appFont(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+
+            if reconfirm {
+                Text(RunAttempt.machinesChanged.message ?? "").appFont(.callout).foregroundStyle(Color.manageWarning)
+            }
+            if let notice {
+                Text(notice).appFont(.callout).foregroundStyle(Color.manageFailure).fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let words = confirmed.displayWords {
+                Text("Program and arguments (values that are not shown are marked \(PlaceholderCommand.hiddenMark))").appFont(.caption).foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(words.enumerated()), id: \.offset) { index, word in
+                            Text("\(index): \(word)").appFont(.footnote, design: .monospaced).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .frame(minHeight: 60, maxHeight: 180)
+            } else {
+                let lines = confirmed.scriptDisplayLines
+                Text("Exactly what will run: \(lines.count) line\(lines.count == 1 ? "" : "s"), \(confirmed.script.count) characters, shown with escapes").appFont(.caption).foregroundStyle(.secondary)
+                ScrollView([.vertical, .horizontal]) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                            Text("\(index + 1)  \(line)").appFont(.footnote, design: .monospaced).textSelection(.enabled)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .frame(minHeight: 80, maxHeight: 220)
+            }
+
+            Text("\(confirmed.targets.count) saved address\(confirmed.targets.count == 1 ? "" : "es")")
+                .appFont(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(confirmed.targets.enumerated()), id: \.offset) { _, target in
+                        Text("\(PlaceholderCommand.escaped(target.name))  \(target.user)@\(PlaceholderCommand.escaped(target.address)):\(target.port)")
+                            .appFont(.footnote, design: .monospaced)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(minHeight: 60, maxHeight: 160)
+
+            Text(ConfirmedRun.connectionNotice)
+                .appFont(.callout)
+                .foregroundStyle(Color.manageWarning)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(ConfirmedRun.connectionNotice)
+
+            HStack {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Run on \(confirmed.targets.count)", role: confirmed.trust == .destructive ? .destructive : nil) { runConfirmed() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(confirmed.targets.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+    }
+
+    private func runConfirmed() {
+        let attempt = manage.run(confirmed)
+        switch attempt {
+        case .ready:
+            dismiss()
+        case .machinesChanged:
+            confirmed = confirmed.retargeted(to: manage.currentSnapshot().targets)
+            reconfirm = true
+            notice = nil
+        case .alreadyRunning, .refused:
+            notice = attempt.message
+        }
+    }
+}
+
 // MARK: - Placeholders
 
 struct PlaceholderSheet: View {
     let template: PlaceholderTemplate
-    let onRun: (String) -> Void
+    let onRun: (PlaceholderCommand) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var values: [String: String] = [:]
@@ -250,43 +372,58 @@ struct PlaceholderSheet: View {
             Text("Command Values").appFont(.headline)
             Text(template.label).appFont(.subheadline, weight: .medium).foregroundStyle(.secondary)
 
-            ForEach(template.placeholders, id: \.self) { placeholder in
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(PlaceholderTemplate.fieldLabel(placeholder)).appFont(.caption).foregroundStyle(.secondary)
-                    if PlaceholderTemplate.isSensitive(placeholder) {
-                        SecureField(placeholder, text: binding(placeholder)).textFieldStyle(.roundedBorder)
-                    } else {
-                        TextField(placeholder, text: binding(placeholder)).textFieldStyle(.roundedBorder)
+            if let refusal = template.refusal {
+                Text(refusal.errorDescription ?? "This command can't take values.")
+                    .appFont(.footnote)
+                    .foregroundStyle(Color.manageFailure)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(template.placeholders, id: \.self) { placeholder in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(PlaceholderTemplate.fieldLabel(placeholder)).appFont(.caption).foregroundStyle(.secondary)
+                        if template.isMasked(placeholder) {
+                            SecureField(placeholder, text: binding(placeholder)).textFieldStyle(.roundedBorder)
+                        } else {
+                            TextField(placeholder, text: binding(placeholder)).textFieldStyle(.roundedBorder)
+                        }
                     }
                 }
-            }
 
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Resolved command").appFont(.caption).foregroundStyle(.secondary)
-                Text(template.resolve(values, redactSensitive: true))
-                    .appFont(.footnote, design: .monospaced)
-                    .textSelection(.enabled)
-                    .foregroundStyle(.secondary)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.secondary.opacity(0.08))
-                    .cornerRadius(6)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Resolved command").appFont(.caption).foregroundStyle(.secondary)
+                    Text(previewText)
+                        .appFont(.footnote, design: .monospaced)
+                        .textSelection(.enabled)
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.secondary.opacity(0.08))
+                        .cornerRadius(6)
+                }
             }
 
             HStack {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Run") {
-                    onRun(template.resolve(values))
+                    guard let resolved = try? template.resolve(values) else { return }
+                    onRun(resolved)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!template.isComplete(values))
+                .disabled((try? template.resolve(values)) == nil)
             }
         }
         .padding(20)
         .frame(width: 520)
+    }
+
+    private var previewText: String {
+        switch template.preview(values) {
+        case .success(let preview): preview.text
+        case .failure(let refusal): refusal.errorDescription ?? ""
+        }
     }
 
     private func binding(_ placeholder: String) -> Binding<String> {
@@ -457,7 +594,9 @@ struct CommandEditorSheet: View {
 struct CommandHistoryPopover: View {
     @ObservedObject var manage: ManageState
     @Binding var isPresented: Bool
-    @State private var pendingRerun: CommandHistoryEntry?
+    /// Hands a rerun to the confirmation: the command, label, trust level and machines are fixed here.
+    let onRerun: (ConfirmedRun) -> Void
+    @State private var rerunNotice: String?
     @State private var confirmingClear = false
 
     private var targetCount: Int { manage.onlineSelectedComputers.count }
@@ -478,6 +617,15 @@ struct CommandHistoryPopover: View {
             .padding(.top, 12)
             .padding(.bottom, 8)
 
+            if let notice = rerunNotice {
+                Text(notice)
+                    .appFont(.footnote)
+                    .foregroundStyle(Color.manageFailure)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+            }
+
             Divider()
 
             if manage.commandHistory.isEmpty {
@@ -494,7 +642,7 @@ struct CommandHistoryPopover: View {
                                 entry: entry,
                                 canRerun: targetCount > 0 && !manage.isRunning,
                                 onLoad: { load(entry) },
-                                onRerun: { pendingRerun = entry }
+                                onRerun: { chooseRerun(entry) }
                             )
                             Divider().padding(.leading, 12)
                         }
@@ -504,28 +652,22 @@ struct CommandHistoryPopover: View {
             }
         }
         .frame(width: 520)
-        .confirmationDialog(
-            "Rerun on \(targetCount) machine\(targetCount == 1 ? "" : "s")?",
-            isPresented: Binding(get: { pendingRerun != nil }, set: { if !$0 { pendingRerun = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Rerun") {
-                if let entry = pendingRerun {
-                    manage.runQuickCommand(entry.command, label: entry.label)
-                    isPresented = false
-                }
-                pendingRerun = nil
-            }
-            Button("Cancel", role: .cancel) { pendingRerun = nil }
-        } message: {
-            if let entry = pendingRerun {
-                Text("Runs \u{201C}\(entry.label)\u{201D} again on every selected online machine.")
-            }
-        }
         .confirmationDialog("Clear the command history?", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) { manage.clearHistory() }
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    /// Checks the entry right before it can run, including entries loaded from disk or imported,
+    /// and locks what was chosen. A refused entry runs nothing and says why; history is left as it is.
+    private func chooseRerun(_ entry: CommandHistoryEntry) {
+        if let reason = RunText.refusal(for: entry.command) {
+            rerunNotice = reason
+            return
+        }
+        rerunNotice = nil
+        onRerun(ConfirmedRun(typed: entry.command, label: entry.label, trust: CommandTrustLevel.inferred(from: entry.command),
+                             recordHistory: true, targets: manage.currentSnapshot().targets))
     }
 
     private func load(_ entry: CommandHistoryEntry) {

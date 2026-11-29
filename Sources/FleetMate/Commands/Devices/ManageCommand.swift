@@ -244,7 +244,7 @@ struct ManageRunSubcommand: AsyncParsableCommand {
         if let entry = CommandLibrary.find(label: command, in: library) {
             script = entry.command
             label = entry.label
-            trust = entry.trustLevel
+            trust = entry.effectiveTrust
         } else {
             script = command
             label = command
@@ -252,6 +252,10 @@ struct ManageRunSubcommand: AsyncParsableCommand {
         }
         if let template = PlaceholderTemplate.detect(label: label, command: script) {
             print("[ERROR] \(label) needs values for \(template.placeholders.joined(separator: ", ")); run it from the app.".red)
+            throw ExitCode.failure
+        }
+        if let reason = RunText.refusal(for: script) {
+            print("[ERROR] \(label): \(reason)".red)
             throw ExitCode.failure
         }
 
@@ -269,7 +273,12 @@ struct ManageRunSubcommand: AsyncParsableCommand {
         if trust != .safe && !yes {
             print("\(trust.warningTitle) \(label)".yellow.bold)
             print(trust.warningMessage)
-            print("Targets: \(targets.count) online machine\(targets.count == 1 ? "" : "s") in \(target.name)")
+            let shown = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: false, targets: [])
+            print("Exactly what will run:")
+            for (number, line) in shown.scriptDisplayLines.enumerated() { print("  \(number + 1)  \(line)") }
+            print("Targets: \(targets.count) online machine\(targets.count == 1 ? "" : "s") in \(target.name), using FleetMate's saved addresses:")
+            for t in targets { print("  \(PlaceholderCommand.escaped(t.computer.displayName))  \(PlaceholderCommand.escaped(t.ip))") }
+            print(ConfirmedRun.connectionNotice)
             print("Type yes to continue: ", terminator: "")
             guard let answer = readLine(), answer.trimmingCharacters(in: .whitespaces).lowercased() == "yes" else {
                 print("Cancelled.")
@@ -396,7 +405,7 @@ struct ManageLibrarySubcommand: AsyncParsableCommand {
             source = path ?? store.commandsPath
         }
         let filtered = categories.filter { category == nil || $0.name.lowercased() == category!.lowercased() }
-        let rows = filtered.flatMap { cat in cat.commands.map { LibraryRow(category: cat.name, label: $0.label, command: $0.command, trust: $0.trustLevel.rawValue) } }
+        let rows = filtered.flatMap { cat in cat.commands.map { LibraryRow(category: cat.name, label: $0.label, command: $0.command, trust: $0.effectiveTrust.rawValue) } }
         if json {
             try ManageCli.printJSON(rows)
             return
@@ -406,7 +415,7 @@ struct ManageLibrarySubcommand: AsyncParsableCommand {
             print("\n" + cat.name.bold)
             for cmd in cat.commands {
                 let trust: String
-                switch cmd.trustLevel {
+                switch cmd.effectiveTrust {
                 case .safe: trust = "safe".green
                 case .caution: trust = "caution".yellow
                 case .destructive: trust = "destructive".red

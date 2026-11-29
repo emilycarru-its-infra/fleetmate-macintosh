@@ -16,8 +16,7 @@ struct MachineListView: View {
     @AppStorage("manage.rowDensity") private var densityRaw = MachineRowDensity.extended.rawValue
     @State private var showAddDevice = false
     @State private var showSSHTabPicker = false
-    @State private var pendingQuickAction: ManageQuickAction?
-    @State private var pendingPackageURL: URL?
+    @State private var pendingRun: PendingRun?
 
     private var density: MachineRowDensity { MachineRowDensity(rawValue: densityRaw) ?? .extended }
 
@@ -175,7 +174,7 @@ struct MachineListView: View {
 
                 ForEach(ManageQuickAction.allCases) { action in
                     Button(role: .destructive) {
-                        pendingQuickAction = action
+                        pendingRun = PendingRun(confirmed: ConfirmedRun(typed: action.script, label: action.title, trust: .destructive, recordHistory: true, targets: manage.currentSnapshot().targets), reconfirm: false)
                     } label: {
                         Label("\(action.title)…", systemImage: action.icon)
                     }
@@ -194,35 +193,8 @@ struct MachineListView: View {
         .sheet(isPresented: $showSSHTabPicker) {
             SSHTabPickerSheet(manage: manage, isPresented: $showSSHTabPicker)
         }
-        .confirmationDialog(
-            pendingQuickAction?.confirmation(count: manage.onlineSelectedComputers.count).title ?? "",
-            isPresented: Binding(get: { pendingQuickAction != nil }, set: { if !$0 { pendingQuickAction = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let action = pendingQuickAction {
-                Button(action.title, role: .destructive) {
-                    manage.runQuickCommand(action.script, label: action.title)
-                    pendingQuickAction = nil
-                }
-            }
-            Button("Cancel", role: .cancel) { pendingQuickAction = nil }
-        } message: {
-            if let action = pendingQuickAction {
-                Text(action.confirmation(count: manage.onlineSelectedComputers.count).message)
-            }
-        }
-        .confirmationDialog(
-            "Install \(pendingPackageURL?.lastPathComponent ?? "package") on \(manage.onlineSelectedComputers.count) machine\(manage.onlineSelectedComputers.count == 1 ? "" : "s")?",
-            isPresented: Binding(get: { pendingPackageURL != nil }, set: { if !$0 { pendingPackageURL = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Install", role: .destructive) {
-                if let url = pendingPackageURL { manage.installPackage(at: url) }
-                pendingPackageURL = nil
-            }
-            Button("Cancel", role: .cancel) { pendingPackageURL = nil }
-        } message: {
-            Text("The package is copied to each machine and run with the system installer as root.")
+        .sheet(item: $pendingRun) { run in
+            RunConfirmationSheet(manage: manage, initial: run)
         }
     }
 
@@ -235,7 +207,7 @@ struct MachineListView: View {
         panel.title = "Choose a package to install"
         panel.prompt = "Choose"
         if panel.runModal() == .OK, let url = panel.url {
-            pendingPackageURL = url
+            pendingRun = PendingRun(confirmed: ConfirmedRun(package: url.path, name: url.lastPathComponent, label: "Install \(url.lastPathComponent)", trust: .destructive, targets: manage.currentSnapshot().targets), reconfirm: false)
         }
     }
 }

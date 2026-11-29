@@ -1,38 +1,49 @@
 # .github/workflows/agentsmate-sync.yml
 #
-# The agent terminal is the AgentsMate package from focusedsystems/agentsmate,
-# pinned in Package.swift to a commit on its main branch. AgentsMate is shared
-# by several apps and FleetMate follows it one way. This workflow notices new
-# AgentsMate commits, proves FleetMate still builds and passes its tests
-# against them, and moves the pin. Nothing is ever sent back to AgentsMate.
+# FleetMate builds against AgentsMate (focusedsystems/agentsmate), and AgentsMate in turn pins
+# DevMate (focusedsystems/devmate). SwiftPM accepts one revision of a package, so the two pins
+# move together, in one commit, to the pair AgentsMate main names.
+#
+# This workflow runs only when it is started (workflow_dispatch) with two inputs: the AgentsMate
+# commit to follow, and a request id (a lowercase UUID) that names the run. There is no push or
+# schedule trigger. It is switched off by SYNC_ENABLED below and stays off until a reviewed
+# change sets it to "true". It must also be enabled in the repository's Actions tab, and
+# disabling it there is the emergency stop. Anyone starting it by hand must first check that no
+# release hold applies.
 #
 # Upstream code runs only where no write access exists:
-#   check   - read-only and runs nothing from AgentsMate. It compares the
-#             pinned revision with AgentsMate's main head.
-#   build   - read-only token, no persisted credentials. It builds and tests
-#             against that head. Package plugins and build tools from upstream
-#             run here too, and nothing produced here is trusted later.
-#   publish - holds the write token and never builds or runs AgentsMate code.
-#             It writes the head the check job saw into Package.swift itself,
-#             opens or updates the PR, runs ci.yml on it and merges only if
-#             that run succeeds.
+#   check   - read-only and runs nothing from upstream. It reads upstream history and
+#             Package.swift as text, never builds or evaluates it. The AgentsMate commit must be on
+#             AgentsMate's main and equal to or newer than this repository's pin; the DevMate
+#             commit is read from AgentsMate's Package.swift at that commit, and must be on
+#             DevMate's main and equal to or newer than this repository's pin.
+#   build   - read-only token, no persisted credentials. It builds the pair. Package plugins and
+#             build tools from upstream run here, and nothing produced here is trusted later.
+#   publish - holds the write token and never checks out, resolves or builds upstream code. It
+#             writes the pair the check job saw into the pin files itself, opens or updates the
+#             pull request, runs ci.yml on it, proves the pull request changes only those
+#             revisions, and merges only if both hold.
 #
-# A pull request opened with GITHUB_TOKEN does not start pull_request
-# workflows, but a workflow_dispatch does run. main requires ci.yml's check,
-# so publish starts ci.yml on the branch and the pull request merges only
-# when that run passes, the same gate as every other pull request.
+# Each job refuses to run off the default branch. That prevents mistakes; it is not a security
+# boundary, because a run dispatched from another branch uses that branch's copy of this file.
+#
+# Every value that comes from an input or from a job output is validated again where it is used and
+# passed through env, never written into a script.
 
 name: agentsmate-sync
+run-name: agentsmate-sync ${{ inputs.request_id }}
 
-# Runs whenever FleetMate's main moves, so each new build starts from the
-# latest AgentsMate, and by hand (workflow_dispatch) to pick one up sooner.
-# AgentsMate changes rarely once it settles, so no timer. The pin bump this
-# workflow merges is itself a push to main; that run finds the pin current
-# and stops after the check.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      agentsmate_commit:
+        description: "AgentsMate commit to follow: 40 lowercase hex characters, on AgentsMate's main"
+        required: true
+        type: string
+      request_id:
+        description: "A lowercase UUID that names this request"
+        required: true
+        type: string
 
 concurrency:
   group: agentsmate-sync
@@ -41,8 +52,11 @@ concurrency:
 permissions: {}
 
 env:
-  UPSTREAM: https://github.com/focusedsystems/agentsmate.git
+  SYNC_ENABLED: "false"
   BRANCH: chore/agentsmate-sync
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+  DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+  PIN_SPEC: '{"Package.swift":["agentsmate","devmate"]}'
 
 jobs:
   check:
@@ -51,22 +65,298 @@ jobs:
       contents: read
     outputs:
       changed: ${{ steps.compare.outputs.changed }}
-      revision: ${{ steps.compare.outputs.revision }}
+      am_current: ${{ steps.compare.outputs.am_current }}
+      am_target: ${{ steps.compare.outputs.am_target }}
+      dm_current: ${{ steps.compare.outputs.dm_current }}
+      dm_target: ${{ steps.compare.outputs.dm_target }}
+    env:
+      JOB_NAME: check
+      REQUEST_ID: ${{ inputs.request_id }}
+      AGENTSMATE_COMMIT: ${{ inputs.agentsmate_commit }}
     steps:
+      - name: Confirm the request id before anything else
+        run: |
+          if ! [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+            printf '%s\n' "### agentsmate-sync $JOB_NAME" "- result: stopped" "- reason: the request id is not a lowercase UUID" >> "$GITHUB_STEP_SUMMARY" || true
+            echo "::error::the request id is not a lowercase UUID"
+            exit 1
+          fi
+
+      - name: Refuse to run off the default branch
+        run: |
+          if [ "$GITHUB_REF" != "$DEFAULT_REF" ]; then
+            lines=("### agentsmate-sync $JOB_NAME")
+            [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && lines+=("- request: \`$REQUEST_ID\`")
+            lines+=("- result: stopped" "- reason: this is not the default branch")
+            printf '%s\n' "${lines[@]}" >> "$GITHUB_STEP_SUMMARY" || true
+            echo "::error::this is not the default branch"
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Compare the pin with AgentsMate main
+      - name: Compare the pins with the requested commit
         id: compare
+        env:
+          SYNC_WORKFLOW: .github/workflows/agentsmate-sync.yml
         run: |
-          pinned=$(grep -oE 'agentsmate\.git", revision: "[0-9a-f]{40}"' Package.swift | grep -oE '[0-9a-f]{40}')
-          latest=$(git ls-remote "$UPSTREAM" refs/heads/main | cut -f1)
-          echo "pinned=$pinned latest=$latest"
-          echo "$pinned" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::No AgentsMate revision pin in Package.swift"; exit 1; }
-          echo "$latest" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::Could not read AgentsMate main"; exit 1; }
-          echo "revision=$latest" >> "$GITHUB_OUTPUT"
-          if [ "$pinned" = "$latest" ]; then echo "changed=false" >> "$GITHUB_OUTPUT"; else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+          export WORK_DIR="$RUNNER_TEMP/upstream"
+          mkdir -p "$WORK_DIR"
+          python3 -I - <<'PY'
+          import json, re
+
+          HEX40 = re.compile(r"[0-9a-f]{40}")
+          UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+          URLS = {"agentsmate": "https://github.com/focusedsystems/agentsmate.git",
+                  "devmate": "https://github.com/focusedsystems/devmate.git"}
+
+
+          class Stop(Exception):
+              """A check failed. The text is fixed, never copied from upstream or from input."""
+
+
+          def mask_comments(text, kind):
+              """The text with comments blanked, offsets unchanged. Swift: // and /* */ outside
+              string literals (a URL holds //). YAML: # at the start of a line or after a space."""
+              if kind == "yaml":
+                  return re.sub(r"(?m)(^|(?<=\s))#.*$", lambda m: m.group(0)[:len(m.group(1))] + " " * (len(m.group(0)) - len(m.group(1))), text)
+              out, i, n = [], 0, len(text)
+              while i < n:
+                  c = text[i]
+                  if c == '"':
+                      j = i + 1
+                      while j < n and text[j] != '"':
+                          j += 2 if text[j] == "\\" else 1
+                      out.append(text[i:j + 1]); i = j + 1
+                  elif text.startswith("//", i):
+                      while i < n and text[i] != "\n":
+                          out.append(" "); i += 1
+                  elif text.startswith("/*", i):
+                      end = text.find("*/", i + 2)
+                      stop = n if end < 0 else end + 2
+                      out.append("".join(ch if ch == "\n" else " " for ch in text[i:stop])); i = stop
+                  else:
+                      out.append(c); i += 1
+              return "".join(out)
+
+
+          def find_pins(path, text, name):
+              """(start, end, revision) of every pin of package `name` in the file. Raises Stop when the
+              URL is used in a way this does not understand, so an unsupported layout never passes."""
+              url = URLS[name]
+              if path.endswith(".resolved"):
+                  try:
+                      data = json.loads(text)
+                  except ValueError:
+                      raise Stop("a lockfile is not JSON")
+                  pins = data.get("pins")
+                  if pins is None:
+                      pins = (data.get("object") or {}).get("pins")
+                  if not isinstance(pins, list):
+                      raise Stop("a lockfile has no pins list")
+                  by_json = [p for p in pins if (p.get("location") or p.get("repositoryURL")) == url]
+                  found = [(m.start(1), m.end(1), m.group(1)) for m in re.finditer(
+                      r'"(?:location|repositoryURL)"\s*:\s*"' + re.escape(url) + r'"\s*,\s*"state"\s*:\s*\{[^{}]*?"revision"\s*:\s*"([0-9a-f]{40})"', text)]
+                  if len(found) != len(by_json):
+                      raise Stop("a lockfile pin is in a layout this does not support")
+                  return found
+              kind = "yaml" if path.endswith((".yml", ".yaml")) else "swift"
+              masked = mask_comments(text, kind)
+              if kind == "swift":
+                  pattern = r'\.package\(\s*url:\s*"' + re.escape(url) + r'"\s*,\s*revision:\s*"([0-9a-f]{40})"\s*\)'
+                  uses = masked.count('"' + url + '"')
+              else:
+                  pattern = re.escape(url) + r'[ \t]*\n[ \t]*revision:[ \t]*([0-9a-f]{40})[ \t]*(?:\n|$)'
+                  uses = len(re.findall(re.escape(url), masked))
+              found = [(m.start(1), m.end(1), m.group(1)) for m in re.finditer(pattern, masked)]
+              if uses != len(found):
+                  raise Stop("a pin is declared in a layout this does not support")
+              return found
+
+
+          def one_pin(path, text, name):
+              found = find_pins(path, text, name)
+              if len(found) != 1:
+                  raise Stop("a file does not hold exactly one pin of a package")
+              return found[0]
+
+
+          def read_spec(raw):
+              spec = json.loads(raw)
+              for path, packages in spec.items():
+                  if not isinstance(packages, list) or not packages or any(p not in URLS for p in packages):
+                      raise Stop("the pin list is malformed")
+              return spec
+
+
+          def current_pins(spec, read):
+              """{package: revision}, the one value every site agrees on."""
+              values = {}
+              for path, packages in spec.items():
+                  text = read(path)
+                  for name in packages:
+                      values.setdefault(name, set()).add(one_pin(path, text, name)[2])
+              out = {}
+              for name, revs in values.items():
+                  if len(revs) != 1:
+                      raise Stop("the pin sites do not agree")
+                  out[name] = next(iter(revs))
+              return out
+
+
+          def edited(path, text, targets, packages):
+              """The file's text with each package's pin set to its target; nothing else changes."""
+              spans = sorted(((*one_pin(path, text, name)[:2], targets[name]) for name in packages), reverse=True)
+              new = text
+              for start, end, rev in spans:
+                  new = new[:start] + rev + new[end:]
+              # the edit changed only the revisions: removing them from both leaves the same text
+              def blank(t, ss):
+                  for s, e, _ in sorted(ss, reverse=True):
+                      t = t[:s] + "-" * 40 + t[e:]
+                  return t
+              if blank(new, [(s, s + 40, None) for s, _, _ in spans]) != blank(text, spans):
+                  raise Stop("the edit changed more than the revisions")
+              if path.endswith(".resolved"):
+                  a, b = json.loads(text), json.loads(new)
+                  if a == b and text != new:
+                      raise Stop("the edit did not change the lockfile's content")
+              return new
+
+          import os, re, subprocess, sys
+
+          REQUEST = os.environ.get("REQUEST_ID", "")
+          COMMIT = os.environ.get("AGENTSMATE_COMMIT", "")
+          facts = {"request": None, "result": None, "reason": None, "pins": {}}
+
+
+          def summary():
+              lines = ["### agentsmate-sync check"]
+              if facts["request"]:
+                  lines.append("- request: `" + facts["request"] + "`")
+              for label in ("agentsmate current", "agentsmate target", "devmate current", "devmate target"):
+                  if label in facts["pins"]:
+                      lines.append("- " + label + ": `" + facts["pins"][label] + "`")
+              lines.append("- result: " + (facts["result"] or "stopped"))
+              if facts["reason"]:
+                  lines.append("- reason: " + facts["reason"])
+              try:
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                      f.write("\n".join(lines) + "\n")
+              except Exception:
+                  pass
+
+
+          def git(directory, *args):
+              env = {"PATH": os.environ.get("PATH", ""), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": os.devnull,
+                     "GIT_CONFIG_NOSYSTEM": "1", "HOME": os.environ.get("RUNNER_TEMP", "/tmp")}
+              return subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "-c", "protocol.file.allow=" + os.environ.get("ALLOW_FILE", "never"),
+                                     "-C", directory, *args], capture_output=True, text=True, env=env)
+
+
+          def clone(name, url, root):
+              target = os.path.join(root, name + ".git")
+              env = {"PATH": os.environ.get("PATH", ""), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": os.devnull,
+                     "GIT_CONFIG_NOSYSTEM": "1", "HOME": root}
+              done = subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "-c", "protocol.file.allow=" + os.environ.get("ALLOW_FILE", "never"),
+                                     "clone", "--bare", "--filter=blob:none", "--no-tags", "--quiet", url, target],
+                                    capture_output=True, text=True, env=env)
+              if done.returncode != 0:
+                  raise Stop("could not read " + name + " history")
+              if git(target, "rev-parse", "--is-shallow-repository").stdout.strip() != "false":
+                  raise Stop("the " + name + " history is shallow, so ancestry cannot be trusted")
+              return target
+
+
+          def head_of_main(repo):
+              out = git(repo, "rev-parse", "--verify", "-q", "refs/heads/main")
+              value = out.stdout.strip()
+              if out.returncode != 0 or not HEX40.fullmatch(value):
+                  raise Stop("could not read the main branch")
+              return value
+
+
+          def is_ancestor(repo, older, newer):
+              done = git(repo, "merge-base", "--is-ancestor", older, newer)
+              if done.returncode not in (0, 1):
+                  raise Stop("could not compare commits")
+              return done.returncode == 0
+
+
+          def has_commit(repo, commit):
+              return git(repo, "cat-file", "-e", commit + "^{commit}").returncode == 0
+
+
+          def classify(repo, name, current, target):
+              main = head_of_main(repo)
+              if not has_commit(repo, target) or not is_ancestor(repo, target, main):
+                  raise Stop(name + " commit is not on its main branch")
+              if not has_commit(repo, current) or not is_ancestor(repo, current, main):
+                  raise Stop(name + " pin is not on its main branch")
+              if current == target:
+                  return "same"
+              if is_ancestor(repo, current, target):
+                  return "forward"
+              if is_ancestor(repo, target, current):
+                  raise Stop(name + " pin is newer than the requested commit")
+              raise Stop(name + " pin and the requested commit are on different lines")
+
+
+          def main():
+              try:
+                  if not UUID.fullmatch(REQUEST):
+                      raise Stop("the request id is not a lowercase UUID")
+                  facts["request"] = REQUEST
+                  if os.environ.get("GITHUB_REF", "") != os.environ.get("DEFAULT_REF", "?"):
+                      raise Stop("this is not the default branch")
+                  with open(os.environ["SYNC_WORKFLOW"], encoding="utf-8") as f:
+                      switch = re.findall(r'(?m)^[ \t]+SYNC_ENABLED:[ \t]*"([^"\n]*)"[ \t]*$', f.read())
+                  if switch != ["true"]:
+                      raise Stop("sync is switched off")
+                  if not HEX40.fullmatch(COMMIT):
+                      raise Stop("the AgentsMate commit is not 40 lowercase hex characters")
+                  spec = read_spec(os.environ["PIN_SPEC"])
+                  current = current_pins(spec, lambda p: open(p, encoding="utf-8").read())
+                  if set(current) != {"agentsmate", "devmate"}:
+                      raise Stop("this repository does not pin both packages")
+                  facts["pins"]["agentsmate current"] = current["agentsmate"]
+                  facts["pins"]["devmate current"] = current["devmate"]
+                  root = os.environ["WORK_DIR"]
+                  am = clone("agentsmate", os.environ.get("AGENTSMATE_CLONE_URL", URLS["agentsmate"]), root)
+                  am_state = classify(am, "AgentsMate", current["agentsmate"], COMMIT)
+                  facts["pins"]["agentsmate target"] = COMMIT
+                  shown = git(am, "show", COMMIT + ":Package.swift")
+                  if shown.returncode != 0:
+                      raise Stop("could not read AgentsMate's Package.swift at that commit")
+                  dm_target = one_pin("Package.swift", shown.stdout, "devmate")[2]
+                  dm = clone("devmate", os.environ.get("DEVMATE_CLONE_URL", URLS["devmate"]), root)
+                  dm_state = classify(dm, "DevMate", current["devmate"], dm_target)
+                  facts["pins"]["devmate target"] = dm_target
+                  changed = "false" if (am_state == "same" and dm_state == "same") else "true"
+                  facts["result"] = "nothing to change" if changed == "false" else "continuing"
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                      out.write("changed=%s\nam_current=%s\nam_target=%s\ndm_current=%s\ndm_target=%s\n"
+                                % (changed, current["agentsmate"], COMMIT, current["devmate"], dm_target))
+                  summary()
+                  return 0
+              except Stop as stop:
+                  facts["result"] = "stopped"
+                  facts["reason"] = str(stop)
+                  summary()
+                  print("::error::" + str(stop))
+                  return 1
+              except Exception:
+                  facts["result"] = "stopped"
+                  facts["reason"] = "an unexpected error"
+                  summary()
+                  print("::error::unexpected error")
+                  return 1
+
+
+          sys.exit(main())
+          PY
 
   build:
     needs: check
@@ -75,19 +365,218 @@ jobs:
     permissions:
       contents: read
     env:
-      REVISION: ${{ needs.check.outputs.revision }}
+      JOB_NAME: build
+      REQUEST_ID: ${{ inputs.request_id }}
+      AM_CURRENT: ${{ needs.check.outputs.am_current }}
+      AM_TARGET: ${{ needs.check.outputs.am_target }}
+      DM_CURRENT: ${{ needs.check.outputs.dm_current }}
+      DM_TARGET: ${{ needs.check.outputs.dm_target }}
     steps:
+      - name: Confirm the request id before anything else
+        run: |
+          if ! [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+            printf '%s\n' "### agentsmate-sync $JOB_NAME" "- result: stopped" "- reason: the request id is not a lowercase UUID" >> "$GITHUB_STEP_SUMMARY" || true
+            echo "::error::the request id is not a lowercase UUID"
+            exit 1
+          fi
+
+      - name: Refuse to run off the default branch
+        run: |
+          if [ "$GITHUB_REF" != "$DEFAULT_REF" ]; then
+            lines=("### agentsmate-sync $JOB_NAME")
+            [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && lines+=("- request: \`$REQUEST_ID\`")
+            lines+=("- result: stopped" "- reason: this is not the default branch")
+            printf '%s\n' "${lines[@]}" >> "$GITHUB_STEP_SUMMARY" || true
+            echo "::error::this is not the default branch"
+            exit 1
+          fi
+
+      - name: Confirm the commits from the check job
+        run: |
+          for value in "$AM_CURRENT" "$AM_TARGET" "$DM_CURRENT" "$DM_TARGET"; do
+            if ! [[ "$value" =~ ^[0-9a-f]{40}$ ]]; then
+              printf '%s\n' "### agentsmate-sync $JOB_NAME" "- request: \`$REQUEST_ID\`" "- result: stopped" "- reason: a commit from the check job is not 40 lowercase hex characters" >> "$GITHUB_STEP_SUMMARY" || true
+              echo "::error::a commit from the check job is not 40 lowercase hex characters"
+              exit 1
+            fi
+          done
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Select newest Xcode 27
-        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
-
-      - name: Move the pin to AgentsMate main
+      - name: Move the pins to the pair
         run: |
-          sed -i '' -E "s/(agentsmate\.git\", revision: \")[0-9a-f]{40}/\1$REVISION/" Package.swift
-          grep -q "revision: \"$REVISION\"" Package.swift
+          python3 -I - <<'PY'
+          import json, re
+
+          HEX40 = re.compile(r"[0-9a-f]{40}")
+          UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+          URLS = {"agentsmate": "https://github.com/focusedsystems/agentsmate.git",
+                  "devmate": "https://github.com/focusedsystems/devmate.git"}
+
+
+          class Stop(Exception):
+              """A check failed. The text is fixed, never copied from upstream or from input."""
+
+
+          def mask_comments(text, kind):
+              """The text with comments blanked, offsets unchanged. Swift: // and /* */ outside
+              string literals (a URL holds //). YAML: # at the start of a line or after a space."""
+              if kind == "yaml":
+                  return re.sub(r"(?m)(^|(?<=\s))#.*$", lambda m: m.group(0)[:len(m.group(1))] + " " * (len(m.group(0)) - len(m.group(1))), text)
+              out, i, n = [], 0, len(text)
+              while i < n:
+                  c = text[i]
+                  if c == '"':
+                      j = i + 1
+                      while j < n and text[j] != '"':
+                          j += 2 if text[j] == "\\" else 1
+                      out.append(text[i:j + 1]); i = j + 1
+                  elif text.startswith("//", i):
+                      while i < n and text[i] != "\n":
+                          out.append(" "); i += 1
+                  elif text.startswith("/*", i):
+                      end = text.find("*/", i + 2)
+                      stop = n if end < 0 else end + 2
+                      out.append("".join(ch if ch == "\n" else " " for ch in text[i:stop])); i = stop
+                  else:
+                      out.append(c); i += 1
+              return "".join(out)
+
+
+          def find_pins(path, text, name):
+              """(start, end, revision) of every pin of package `name` in the file. Raises Stop when the
+              URL is used in a way this does not understand, so an unsupported layout never passes."""
+              url = URLS[name]
+              if path.endswith(".resolved"):
+                  try:
+                      data = json.loads(text)
+                  except ValueError:
+                      raise Stop("a lockfile is not JSON")
+                  pins = data.get("pins")
+                  if pins is None:
+                      pins = (data.get("object") or {}).get("pins")
+                  if not isinstance(pins, list):
+                      raise Stop("a lockfile has no pins list")
+                  by_json = [p for p in pins if (p.get("location") or p.get("repositoryURL")) == url]
+                  found = [(m.start(1), m.end(1), m.group(1)) for m in re.finditer(
+                      r'"(?:location|repositoryURL)"\s*:\s*"' + re.escape(url) + r'"\s*,\s*"state"\s*:\s*\{[^{}]*?"revision"\s*:\s*"([0-9a-f]{40})"', text)]
+                  if len(found) != len(by_json):
+                      raise Stop("a lockfile pin is in a layout this does not support")
+                  return found
+              kind = "yaml" if path.endswith((".yml", ".yaml")) else "swift"
+              masked = mask_comments(text, kind)
+              if kind == "swift":
+                  pattern = r'\.package\(\s*url:\s*"' + re.escape(url) + r'"\s*,\s*revision:\s*"([0-9a-f]{40})"\s*\)'
+                  uses = masked.count('"' + url + '"')
+              else:
+                  pattern = re.escape(url) + r'[ \t]*\n[ \t]*revision:[ \t]*([0-9a-f]{40})[ \t]*(?:\n|$)'
+                  uses = len(re.findall(re.escape(url), masked))
+              found = [(m.start(1), m.end(1), m.group(1)) for m in re.finditer(pattern, masked)]
+              if uses != len(found):
+                  raise Stop("a pin is declared in a layout this does not support")
+              return found
+
+
+          def one_pin(path, text, name):
+              found = find_pins(path, text, name)
+              if len(found) != 1:
+                  raise Stop("a file does not hold exactly one pin of a package")
+              return found[0]
+
+
+          def read_spec(raw):
+              spec = json.loads(raw)
+              for path, packages in spec.items():
+                  if not isinstance(packages, list) or not packages or any(p not in URLS for p in packages):
+                      raise Stop("the pin list is malformed")
+              return spec
+
+
+          def current_pins(spec, read):
+              """{package: revision}, the one value every site agrees on."""
+              values = {}
+              for path, packages in spec.items():
+                  text = read(path)
+                  for name in packages:
+                      values.setdefault(name, set()).add(one_pin(path, text, name)[2])
+              out = {}
+              for name, revs in values.items():
+                  if len(revs) != 1:
+                      raise Stop("the pin sites do not agree")
+                  out[name] = next(iter(revs))
+              return out
+
+
+          def edited(path, text, targets, packages):
+              """The file's text with each package's pin set to its target; nothing else changes."""
+              spans = sorted(((*one_pin(path, text, name)[:2], targets[name]) for name in packages), reverse=True)
+              new = text
+              for start, end, rev in spans:
+                  new = new[:start] + rev + new[end:]
+              # the edit changed only the revisions: removing them from both leaves the same text
+              def blank(t, ss):
+                  for s, e, _ in sorted(ss, reverse=True):
+                      t = t[:s] + "-" * 40 + t[e:]
+                  return t
+              if blank(new, [(s, s + 40, None) for s, _, _ in spans]) != blank(text, spans):
+                  raise Stop("the edit changed more than the revisions")
+              if path.endswith(".resolved"):
+                  a, b = json.loads(text), json.loads(new)
+                  if a == b and text != new:
+                      raise Stop("the edit did not change the lockfile's content")
+              return new
+
+          import os, sys
+
+          MODE = os.environ.get("EDIT_MODE", "edit")
+
+
+          def targets():
+              out = {}
+              for name, key in (("agentsmate", "AM_TARGET"), ("devmate", "DM_TARGET")):
+                  value = os.environ.get(key, "")
+                  if not HEX40.fullmatch(value):
+                      raise Stop("a target revision is not 40 lowercase hex characters")
+                  out[name] = value
+              return out
+
+
+          def main():
+              spec = read_spec(os.environ["PIN_SPEC"])
+              wanted = targets()
+              if MODE == "verify":
+                  # BASE_DIR holds the files as they were on main, HEAD_DIR as the commit has them
+                  for path, packages in spec.items():
+                      base = open(os.path.join(os.environ["BASE_DIR"], path), encoding="utf-8").read()
+                      head = open(os.path.join(os.environ["HEAD_DIR"], path), encoding="utf-8").read()
+                      if edited(path, base, wanted, packages) != head:
+                          raise Stop("a file changes more than the revisions")
+                  print("only the revisions changed")
+                  return
+              # edit: optional check that main still pins what the check job saw
+              expect = {"agentsmate": os.environ.get("AM_CURRENT"), "devmate": os.environ.get("DM_CURRENT")}
+              if all(expect.values()):
+                  if current_pins(spec, lambda p: open(p, encoding="utf-8").read()) != expect:
+                      raise Stop("the pins on the branch changed since the check")
+              changed = []
+              for path, packages in spec.items():
+                  text = open(path, encoding="utf-8").read()
+                  new = edited(path, text, wanted, packages)
+                  if new != text:
+                      with open(path, "w", encoding="utf-8", newline="") as f:
+                          f.write(new)
+                      changed.append(path)
+              print("changed: " + " ".join(changed) if changed else "nothing changed")
+
+
+          try:
+              main()
+          except Stop as stop:
+              print("::error::" + str(stop))
+              sys.exit(1)
+          PY
 
       - name: Build
         run: |
@@ -96,6 +585,18 @@ jobs:
 
       - name: Test
         run: swift test
+
+      - name: Say how the build ended
+        if: always()
+        env:
+          BUILD_STATUS: ${{ job.status }}
+        run: |
+          case "$BUILD_STATUS" in
+            success) reason="the build passed against the pair; publish may continue" ;;
+            cancelled) reason="the build was cancelled; nothing was published" ;;
+            *) reason="the build failed; nothing was published" ;;
+          esac
+          printf '%s\n' "### agentsmate-sync build" "- request: \`$REQUEST_ID\`" "- agentsmate target: \`$AM_TARGET\`" "- devmate target: \`$DM_TARGET\`" "- result: $reason" >> "$GITHUB_STEP_SUMMARY" || true
 
   publish:
     needs: [check, build]
@@ -106,51 +607,346 @@ jobs:
       contents: write
       pull-requests: write
     env:
-      REVISION: ${{ needs.check.outputs.revision }}
+      JOB_NAME: publish
+      REQUEST_ID: ${{ inputs.request_id }}
+      AM_CURRENT: ${{ needs.check.outputs.am_current }}
+      AM_TARGET: ${{ needs.check.outputs.am_target }}
+      DM_CURRENT: ${{ needs.check.outputs.dm_current }}
+      DM_TARGET: ${{ needs.check.outputs.dm_target }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Confirm the request id before anything else
+        run: |
+          if ! [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+            printf '%s\n' "### agentsmate-sync $JOB_NAME" "- result: stopped" "- reason: the request id is not a lowercase UUID" >> "$GITHUB_STEP_SUMMARY" || true
+            echo "::error::the request id is not a lowercase UUID"
+            exit 1
+          fi
 
-      - name: Move the pin and open or update the pull request
+      - name: Refuse to run off the default branch
+        run: |
+          if [ "$GITHUB_REF" != "$DEFAULT_REF" ]; then
+            lines=("### agentsmate-sync $JOB_NAME")
+            [[ "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && lines+=("- request: \`$REQUEST_ID\`")
+            lines+=("- result: stopped" "- reason: this is not the default branch")
+            printf '%s\n' "${lines[@]}" >> "$GITHUB_STEP_SUMMARY" || true
+            echo "::error::this is not the default branch"
+            exit 1
+          fi
+
+      - name: Confirm the commits from the check job
+        run: |
+          for value in "$AM_CURRENT" "$AM_TARGET" "$DM_CURRENT" "$DM_TARGET"; do
+            if ! [[ "$value" =~ ^[0-9a-f]{40}$ ]]; then
+              printf '%s\n' "### agentsmate-sync $JOB_NAME" "- request: \`$REQUEST_ID\`" "- result: stopped" "- reason: a commit from the check job is not 40 lowercase hex characters" >> "$GITHUB_STEP_SUMMARY" || true
+              echo "::error::a commit from the check job is not 40 lowercase hex characters"
+              exit 1
+            fi
+          done
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Confirm sync is switched on, then move the pins and commit
         id: pin
         run: |
-          sed -i -E "s/(agentsmate\.git\", revision: \")[0-9a-f]{40}/\1$REVISION/" Package.swift
-          if git diff --quiet -- Package.swift; then echo "Already at $REVISION"; echo "moved=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          [ "$(git diff --numstat | wc -l)" -eq 1 ] || { echo "::error::Unexpected changes"; exit 1; }
-          short=${REVISION:0:7}
-          old=$(git show HEAD:Package.swift | grep -oE 'agentsmate\.git", revision: "[0-9a-f]{40}"' | grep -oE '[0-9a-f]{40}')
+          note() { printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true; }
+          sync_on() {
+            # Read from the default branch each time, so a run already in progress notices a switch-off.
+            # Anything that cannot be read counts as off.
+            text=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/.github/workflows/agentsmate-sync.yml?ref=$DEFAULT_BRANCH") || return 1
+            [ "$(printf '%s\n' "$text" | grep -Ec '^[[:space:]]+SYNC_ENABLED:[[:space:]]*"[^"]*"[[:space:]]*$')" = 1 ] || return 1
+            printf '%s\n' "$text" | grep -Eq '^[[:space:]]+SYNC_ENABLED:[[:space:]]*"true"[[:space:]]*$'
+          }
+          trap 'rc=$?; [ "$rc" -eq 0 ] || note "### agentsmate-sync publish" "- request: \`$REQUEST_ID\`" "- result: stopped before a commit was made"' EXIT
+          sync_on || { note "- reason: sync is switched off, or the switch could not be read"; echo "::error::sync is switched off, or the switch could not be read"; exit 1; }
+          export PIN_SPEC AM_TARGET DM_TARGET AM_CURRENT DM_CURRENT
+          cat > "$RUNNER_TEMP/sync_edit.py" <<'PY'
+          import json, re
+
+          HEX40 = re.compile(r"[0-9a-f]{40}")
+          UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+          URLS = {"agentsmate": "https://github.com/focusedsystems/agentsmate.git",
+                  "devmate": "https://github.com/focusedsystems/devmate.git"}
+
+
+          class Stop(Exception):
+              """A check failed. The text is fixed, never copied from upstream or from input."""
+
+
+          def mask_comments(text, kind):
+              """The text with comments blanked, offsets unchanged. Swift: // and /* */ outside
+              string literals (a URL holds //). YAML: # at the start of a line or after a space."""
+              if kind == "yaml":
+                  return re.sub(r"(?m)(^|(?<=\s))#.*$", lambda m: m.group(0)[:len(m.group(1))] + " " * (len(m.group(0)) - len(m.group(1))), text)
+              out, i, n = [], 0, len(text)
+              while i < n:
+                  c = text[i]
+                  if c == '"':
+                      j = i + 1
+                      while j < n and text[j] != '"':
+                          j += 2 if text[j] == "\\" else 1
+                      out.append(text[i:j + 1]); i = j + 1
+                  elif text.startswith("//", i):
+                      while i < n and text[i] != "\n":
+                          out.append(" "); i += 1
+                  elif text.startswith("/*", i):
+                      end = text.find("*/", i + 2)
+                      stop = n if end < 0 else end + 2
+                      out.append("".join(ch if ch == "\n" else " " for ch in text[i:stop])); i = stop
+                  else:
+                      out.append(c); i += 1
+              return "".join(out)
+
+
+          def find_pins(path, text, name):
+              """(start, end, revision) of every pin of package `name` in the file. Raises Stop when the
+              URL is used in a way this does not understand, so an unsupported layout never passes."""
+              url = URLS[name]
+              if path.endswith(".resolved"):
+                  try:
+                      data = json.loads(text)
+                  except ValueError:
+                      raise Stop("a lockfile is not JSON")
+                  pins = data.get("pins")
+                  if pins is None:
+                      pins = (data.get("object") or {}).get("pins")
+                  if not isinstance(pins, list):
+                      raise Stop("a lockfile has no pins list")
+                  by_json = [p for p in pins if (p.get("location") or p.get("repositoryURL")) == url]
+                  found = [(m.start(1), m.end(1), m.group(1)) for m in re.finditer(
+                      r'"(?:location|repositoryURL)"\s*:\s*"' + re.escape(url) + r'"\s*,\s*"state"\s*:\s*\{[^{}]*?"revision"\s*:\s*"([0-9a-f]{40})"', text)]
+                  if len(found) != len(by_json):
+                      raise Stop("a lockfile pin is in a layout this does not support")
+                  return found
+              kind = "yaml" if path.endswith((".yml", ".yaml")) else "swift"
+              masked = mask_comments(text, kind)
+              if kind == "swift":
+                  pattern = r'\.package\(\s*url:\s*"' + re.escape(url) + r'"\s*,\s*revision:\s*"([0-9a-f]{40})"\s*\)'
+                  uses = masked.count('"' + url + '"')
+              else:
+                  pattern = re.escape(url) + r'[ \t]*\n[ \t]*revision:[ \t]*([0-9a-f]{40})[ \t]*(?:\n|$)'
+                  uses = len(re.findall(re.escape(url), masked))
+              found = [(m.start(1), m.end(1), m.group(1)) for m in re.finditer(pattern, masked)]
+              if uses != len(found):
+                  raise Stop("a pin is declared in a layout this does not support")
+              return found
+
+
+          def one_pin(path, text, name):
+              found = find_pins(path, text, name)
+              if len(found) != 1:
+                  raise Stop("a file does not hold exactly one pin of a package")
+              return found[0]
+
+
+          def read_spec(raw):
+              spec = json.loads(raw)
+              for path, packages in spec.items():
+                  if not isinstance(packages, list) or not packages or any(p not in URLS for p in packages):
+                      raise Stop("the pin list is malformed")
+              return spec
+
+
+          def current_pins(spec, read):
+              """{package: revision}, the one value every site agrees on."""
+              values = {}
+              for path, packages in spec.items():
+                  text = read(path)
+                  for name in packages:
+                      values.setdefault(name, set()).add(one_pin(path, text, name)[2])
+              out = {}
+              for name, revs in values.items():
+                  if len(revs) != 1:
+                      raise Stop("the pin sites do not agree")
+                  out[name] = next(iter(revs))
+              return out
+
+
+          def edited(path, text, targets, packages):
+              """The file's text with each package's pin set to its target; nothing else changes."""
+              spans = sorted(((*one_pin(path, text, name)[:2], targets[name]) for name in packages), reverse=True)
+              new = text
+              for start, end, rev in spans:
+                  new = new[:start] + rev + new[end:]
+              # the edit changed only the revisions: removing them from both leaves the same text
+              def blank(t, ss):
+                  for s, e, _ in sorted(ss, reverse=True):
+                      t = t[:s] + "-" * 40 + t[e:]
+                  return t
+              if blank(new, [(s, s + 40, None) for s, _, _ in spans]) != blank(text, spans):
+                  raise Stop("the edit changed more than the revisions")
+              if path.endswith(".resolved"):
+                  a, b = json.loads(text), json.loads(new)
+                  if a == b and text != new:
+                      raise Stop("the edit did not change the lockfile's content")
+              return new
+
+          import os, sys
+
+          MODE = os.environ.get("EDIT_MODE", "edit")
+
+
+          def targets():
+              out = {}
+              for name, key in (("agentsmate", "AM_TARGET"), ("devmate", "DM_TARGET")):
+                  value = os.environ.get(key, "")
+                  if not HEX40.fullmatch(value):
+                      raise Stop("a target revision is not 40 lowercase hex characters")
+                  out[name] = value
+              return out
+
+
+          def main():
+              spec = read_spec(os.environ["PIN_SPEC"])
+              wanted = targets()
+              if MODE == "verify":
+                  # BASE_DIR holds the files as they were on main, HEAD_DIR as the commit has them
+                  for path, packages in spec.items():
+                      base = open(os.path.join(os.environ["BASE_DIR"], path), encoding="utf-8").read()
+                      head = open(os.path.join(os.environ["HEAD_DIR"], path), encoding="utf-8").read()
+                      if edited(path, base, wanted, packages) != head:
+                          raise Stop("a file changes more than the revisions")
+                  print("only the revisions changed")
+                  return
+              # edit: optional check that main still pins what the check job saw
+              expect = {"agentsmate": os.environ.get("AM_CURRENT"), "devmate": os.environ.get("DM_CURRENT")}
+              if all(expect.values()):
+                  if current_pins(spec, lambda p: open(p, encoding="utf-8").read()) != expect:
+                      raise Stop("the pins on the branch changed since the check")
+              changed = []
+              for path, packages in spec.items():
+                  text = open(path, encoding="utf-8").read()
+                  new = edited(path, text, wanted, packages)
+                  if new != text:
+                      with open(path, "w", encoding="utf-8", newline="") as f:
+                          f.write(new)
+                      changed.append(path)
+              print("changed: " + " ".join(changed) if changed else "nothing changed")
+
+
+          try:
+              main()
+          except Stop as stop:
+              print("::error::" + str(stop))
+              sys.exit(1)
+          PY
+          python3 -I "$RUNNER_TEMP/sync_edit.py"
+          if git diff --quiet; then
+            echo "Already at the pair"
+            note "### agentsmate-sync publish" "- request: \`$REQUEST_ID\`" "- result: nothing to change; the pins already hold the pair"
+            echo "moved=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only)
+          [ -n "$changed" ] || { echo "::error::Unexpected changes"; exit 1; }
+          for file in $changed; do
+            case " Package.swift " in *" $file "*) ;; *) echo "::error::Unexpected changes"; exit 1;; esac
+          done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -C "$BRANCH"
-          git commit -am "Follow AgentsMate main to $short"
-          git push --force origin "$BRANCH"
-          body="Moves the agent terminal's AgentsMate pin to focusedsystems/agentsmate@$REVISION.
-
-          What changed upstream: https://github.com/focusedsystems/agentsmate/compare/$old...$REVISION
-
-          Before this pull request opened, the agentsmate-sync build job built every product and ran the test suite against that revision. It merges once ci.yml passes on it.
-
-          Risk: low. Only the pin changes, and reverting the commit restores the previous revision."
-          if [ "$(gh pr view "$BRANCH" --json state -q .state 2>/dev/null)" = "OPEN" ]; then
-            gh pr edit "$BRANCH" --title "Follow AgentsMate main to $short" --body "$body"
-          else
-            gh pr create --base main --head "$BRANCH" --title "Follow AgentsMate main to $short" --body "$body"
-          fi
+          git commit -qam "Follow AgentsMate to ${AM_TARGET:0:7} and DevMate to ${DM_TARGET:0:7}"
           echo "moved=true" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Push and open or update the pull request
+        if: steps.pin.outputs.moved == 'true'
+        run: |
+          note() { printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true; }
+          sync_on() {
+            # Read from the default branch each time, so a run already in progress notices a switch-off.
+            # Anything that cannot be read counts as off.
+            text=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/.github/workflows/agentsmate-sync.yml?ref=$DEFAULT_BRANCH") || return 1
+            [ "$(printf '%s\n' "$text" | grep -Ec '^[[:space:]]+SYNC_ENABLED:[[:space:]]*"[^"]*"[[:space:]]*$')" = 1 ] || return 1
+            printf '%s\n' "$text" | grep -Eq '^[[:space:]]+SYNC_ENABLED:[[:space:]]*"true"[[:space:]]*$'
+          }
+          trap 'rc=$?; [ "$rc" -eq 0 ] || note "### agentsmate-sync publish" "- request: \`$REQUEST_ID\`" "- result: stopped before the pull request was updated"' EXIT
+          sync_on || { note "- reason: sync is switched off, or the switch could not be read"; echo "::error::sync is switched off, or the switch could not be read"; exit 1; }
+          short_am=${AM_TARGET:0:7}
+          short_dm=${DM_TARGET:0:7}
+          GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= -c credential.helper='!f() { test "$1" = get || exit 0; while IFS== read -r k v; do [ -n "$k" ] || break; case "$k" in protocol) p=$v ;; host) h=$v ;; esac; done; [ "$p" = https ] && [ "$h" = github.com ] || exit 0; echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' push --force "https://github.com/$GITHUB_REPOSITORY.git" "$BRANCH"
+          body="Moves the AgentsMate pin to focusedsystems/agentsmate@$AM_TARGET and the DevMate pin to focusedsystems/devmate@$DM_TARGET, the pair AgentsMate main names.
+
+          What changed upstream:
+          https://github.com/focusedsystems/agentsmate/compare/$AM_CURRENT...$AM_TARGET
+          https://github.com/focusedsystems/devmate/compare/$DM_CURRENT...$DM_TARGET
+
+          Before this pull request opened, the agentsmate-sync build job built against that pair. It merges once ci.yml passes on it.
+
+          Risk: low. Only the revisions in the pin files change, and reverting the commit restores the previous pair."
+          title="Follow AgentsMate to $short_am and DevMate to $short_dm"
+          if [ "$(gh pr view "$BRANCH" --json state -q .state 2>/dev/null)" = "OPEN" ]; then
+            gh pr edit "$BRANCH" --title "$title" --body "$body"
+          else
+            gh pr create --base "$DEFAULT_BRANCH" --head "$BRANCH" --title "$title" --body "$body"
+          fi
 
       - name: Run ci.yml on that commit and merge it only if it passes
         if: steps.pin.outputs.moved == 'true'
         env:
           SHA: ${{ steps.pin.outputs.sha }}
+        shell: bash
         run: |
-          gh workflow run ci.yml --ref "$BRANCH"
+          note() { printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true; }
+          sync_on() {
+            # Read from the default branch each time, so a run already in progress notices a switch-off.
+            # Anything that cannot be read counts as off.
+            text=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/.github/workflows/agentsmate-sync.yml?ref=$DEFAULT_BRANCH") || return 1
+            [ "$(printf '%s\n' "$text" | grep -Ec '^[[:space:]]+SYNC_ENABLED:[[:space:]]*"[^"]*"[[:space:]]*$')" = 1 ] || return 1
+            printf '%s\n' "$text" | grep -Eq '^[[:space:]]+SYNC_ENABLED:[[:space:]]*"true"[[:space:]]*$'
+          }
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the commit is not 40 lowercase hex characters"; exit 1; }
           run=""
+          pr_url=""
+          merged=""
+          summarize() {
+            rc=$?
+            lines=("### agentsmate-sync publish" "- request: \`$REQUEST_ID\`" "- agentsmate: \`$AM_CURRENT\` to \`$AM_TARGET\`" "- devmate: \`$DM_CURRENT\` to \`$DM_TARGET\`")
+            [[ "$pr_url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[0-9]+$ ]] && lines+=("- pull request: $pr_url")
+            [[ "$run" =~ ^[0-9]+$ ]] && lines+=("- ci run: $run")
+            if [ "$rc" -eq 0 ] && [[ "$merged" =~ ^[0-9a-f]{40}$ ]]; then lines+=("- result: merged" "- merge commit: \`$merged\`")
+            elif [ "$rc" -eq 0 ]; then lines+=("- result: stopped" "- reason: the merge could not be confirmed on GitHub")
+            else lines+=("- result: stopped" "- reason: a check did not pass, so nothing was merged"); fi
+            note "${lines[@]}"
+          }
+          trap summarize EXIT
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
+          gh workflow run ci.yml --ref "$BRANCH"
           for _ in $(seq 1 30); do
-            run=$(gh run list --workflow ci.yml --branch "$BRANCH" --event workflow_dispatch --commit "$SHA" --limit 1 --json databaseId -q '.[0].databaseId')
+            run=$(gh run list --workflow ci.yml --branch "$BRANCH" --event workflow_dispatch --commit "$SHA" --limit 1 --json databaseId -q '.[0].databaseId // empty')
             [ -n "$run" ] && break
             sleep 10
           done
           [ -n "$run" ] || { echo "::error::ci.yml did not start on $SHA"; exit 1; }
           gh run watch "$run" --exit-status --interval 30
+          pr_url=$(gh pr view "$BRANCH" --json url -q .url)
+
+          # Switched off while this ran? Stop before merging.
+          sync_on || { echo "::error::sync was switched off, or the switch could not be read"; exit 1; }
+
+          # The pull request must be this commit, and differ from its base only by the revisions in the pin files.
+          GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= -c credential.helper='!f() { test "$1" = get || exit 0; while IFS== read -r k v; do [ -n "$k" ] || break; case "$k" in protocol) p=$v ;; host) h=$v ;; esac; done; [ "$p" = https ] && [ "$h" = github.com ] || exit 0; echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' fetch -q "https://github.com/$GITHUB_REPOSITORY.git" "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+          [ "$(gh pr view "$BRANCH" --json headRefOid -q .headRefOid)" = "$SHA" ] || { echo "::error::The pull request head moved"; exit 1; }
+          base=$(git merge-base "origin/$DEFAULT_BRANCH" "$SHA")
+          for list in "$(gh pr diff "$BRANCH" --name-only)" "$(git diff --name-only "$base" "$SHA")"; do
+            [ -n "$list" ] || { echo "::error::The pull request changes nothing"; exit 1; }
+            for file in $list; do
+              case " Package.swift " in *" $file "*) ;; *) echo "::error::The pull request changes other files"; exit 1;; esac
+            done
+          done
+          mkdir -p "$RUNNER_TEMP/base" "$RUNNER_TEMP/head"
+          for file in Package.swift; do
+            mkdir -p "$RUNNER_TEMP/base/$(dirname "$file")" "$RUNNER_TEMP/head/$(dirname "$file")"
+            git show "$base:$file" > "$RUNNER_TEMP/base/$file"
+            git show "$SHA:$file" > "$RUNNER_TEMP/head/$file"
+          done
+          export PIN_SPEC AM_TARGET DM_TARGET EDIT_MODE=verify BASE_DIR="$RUNNER_TEMP/base" HEAD_DIR="$RUNNER_TEMP/head"
+          python3 -I "$RUNNER_TEMP/sync_edit.py"
+
           gh pr merge "$BRANCH" --squash --delete-branch --match-head-commit "$SHA"
+          merged=$(gh pr view "$BRANCH" --json state,mergeCommit -q 'select(.state == "MERGED") | .mergeCommit.oid')

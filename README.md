@@ -724,3 +724,22 @@ but are no longer shown at startup.
 While the Tickets view is active, lists refresh every two minutes and selected ticket details and
 activity every minute. Inactive views stop their refresh task. Automatic refresh does not overlap
 loads or overwrite in-progress edits; existing activity stays visible during its refresh.
+
+## Following AgentsMate and DevMate
+
+FleetMate pins AgentsMate and DevMate by commit. AgentsMate pins DevMate, and SwiftPM accepts one revision of a package, so the two pins move together, in one commit, to the pair AgentsMate's main names.
+
+`.github/workflows/agentsmate-sync.yml` does that. Nothing starts it by itself: the release calls it with `workflow_dispatch`, and it takes two required inputs.
+
+- `agentsmate_commit` is the AgentsMate commit to follow, 40 lowercase hex characters. It must be on AgentsMate's main and equal to or newer than the pin here. The DevMate commit comes from AgentsMate's `Package.swift` at that commit, under the same two rules.
+- `request_id` is a lowercase UUID that names the run. The run is titled `agentsmate-sync <request_id>`, which is how the release finds it. Anyone starting it by hand needs one too.
+
+A lowercase UUID for a manual run:
+
+```
+uuidgen | tr 'A-Z' 'a-z'
+```
+
+The workflow is switched off. `SYNC_ENABLED` in its `env` block is `"false"`, and only the exact value `"true"` counts as on; turning it on takes a reviewed pull request. It must also be enabled in the Actions tab, and disabling it there is the emergency stop. Anyone starting it by hand must first check that no release hold applies.
+
+The check job reads upstream history and `Package.swift` as text and runs nothing from upstream. The build job builds the pair with a read-only token. The publish job holds the write token, never checks out or builds upstream code, writes the two revisions into the pin files, opens or updates a pull request, runs `ci.yml` on it, proves the pull request changes only those revisions, and merges only if both hold. Every job refuses to run off the default branch; that prevents mistakes, and it is not a security boundary. Each run writes a summary of what it did or why it stopped.

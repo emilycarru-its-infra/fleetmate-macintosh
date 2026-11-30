@@ -2,7 +2,10 @@
   "fill-specializations" : [
     {
       "value" : {
-        "automatic-gradient" : "extended-srgb:0.00000,0.66667,0.58824,1.00000"
+        "linear-gradient" : [
+          "display-p3:0.29219,0.18300,0.54235,1.00000",
+          "display-p3:0.23038,0.14429,0.42762,1.00000"
+        ]
       }
     },
     {
@@ -18,13 +21,13 @@
           "fill-specializations" : [
             {
               "value" : {
-                "solid" : "display-p3:0.32312,0.68834,0.62828,1.00000"
+                "solid" : "display-p3:0.29219,0.18300,0.54235,1.00000"
               }
             },
             {
               "appearance" : "dark",
               "value" : {
-                "solid" : "display-p3:0.02000,0.26000,0.20000,1.00000"
+                "solid" : "display-p3:0.13000,0.06000,0.28000,1.00000"
               }
             },
             {
@@ -50,7 +53,7 @@
             {
               "idiom" : "square",
               "value" : {
-                "scale" : 1,
+                "scale" : 0.95,
                 "translation-in-points" : [
                   0,
                   0
@@ -78,8 +81,8 @@
               "appearance" : "dark",
               "value" : {
                 "linear-gradient" : [
-                  "display-p3:0.30000,0.93000,0.70000,1.00000",
-                  "display-p3:0.04000,0.68000,0.52000,1.00000"
+                  "display-p3:0.68000,0.56000,1.00000,1.00000",
+                  "display-p3:0.48000,0.33000,0.92000,1.00000"
                 ]
               }
             }
@@ -91,7 +94,7 @@
             {
               "idiom" : "square",
               "value" : {
-                "scale" : 1,
+                "scale" : 0.95,
                 "translation-in-points" : [
                   0,
                   0

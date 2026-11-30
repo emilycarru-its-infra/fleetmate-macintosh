@@ -181,7 +181,7 @@ final class AgentTerminalStore: ObservableObject {
             scopeFolders.current.contains(directory: directory, host: host)
         }
         lanes.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
-        lanes.onNewLane = { [weak self] in self?.open(self?.defaultLaunch ?? .shell) }
+        lanes.onNewLane = { [weak self] in self?.open(self?.defaultLaunch ?? .shell, origin: .person) }   // the New Lane command
         // A notification, the inbox or Jump to Unread brings the terminal up.
         lanes.onShowLane = { [weak self] _ in self?.lanes.showDock() }
         // Choosing an icon on a repository row saves it with the repository, so
@@ -427,7 +427,7 @@ final class AgentTerminalStore: ObservableObject {
     /// section. `show` false leaves the panel as it is, so a session started
     /// at launch waits behind the toolbar button.
     @discardableResult
-    func open(_ launch: AgentLaunch, focus: Bool = true, show: Bool = true, start: Bool = true) -> AgentLane.ID {
+    func open(_ launch: AgentLaunch, focus: Bool = true, show: Bool = true, start: Bool = true, origin: LaneChangeOrigin) -> AgentLane.ID {
         let directory = launch.directory.map { ($0 as NSString).expandingTildeInPath }
             ?? startDirectory?() ?? Self.workspaceDirectory()
         let section = lanes.selected.flatMap { rows[$0.id] == nil ? lanes.layout.section(of: $0.lane) : nil }
@@ -442,7 +442,7 @@ final class AgentTerminalStore: ObservableObject {
         }
         let lane = AgentLane(id: UUID().uuidString, title: launch.label, directory: folder,
                              backendID: backend, isClosable: true, section: section)
-        lanes.add(lane, focus: focus, open: start)
+        lanes.add(lane, focus: focus, open: start, origin: origin)
         if show { lanes.showDock() }
         return lane.id
     }
@@ -464,9 +464,10 @@ final class AgentTerminalStore: ObservableObject {
             lanes.showDock()
         } else if let first = lanes.displayOrder.first(where: { rows[$0.id] != nil }) {
             lanes.showDock()
-            lanes.open(first.id)
+            // Showing the panel is not choosing a lane: whatever reappears was recorded when the person opened it.
+            lanes.open(first.id, origin: .system)
         } else {
-            open(defaultLaunch)
+            open(defaultLaunch, origin: .system)
         }
     }
 
@@ -498,7 +499,7 @@ final class AgentTerminalStore: ObservableObject {
     func insert(_ text: String) -> Bool {
         let order = [lanes.selected].compactMap { $0 } + lanes.displayOrder.compactMap { lanes.sessions[$0.id] }
         guard let session = order.first(where: { $0.programIsForeground && $0.view.acceptsBracketedPaste }) else { return false }
-        lanes.open(session.id)
+        lanes.open(session.id, origin: .person)   // the person's Send to Agent
         lanes.showDock()
         return session.send(text)
     }
@@ -587,7 +588,7 @@ final class AgentTerminalStore: ObservableObject {
 
     /// Open a workspace's sessions beside any already open; one open with the
     /// same name, command and folder is not opened twice.
-    func open(workspace: TerminalWorkspace, show: Bool? = nil) {
+    func open(workspace: TerminalWorkspace, show: Bool? = nil, origin: LaneChangeOrigin) {
         var first: AgentLane.ID?
         for section in workspace.sections {
             let name = section.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -606,7 +607,7 @@ final class AgentTerminalStore: ObservableObject {
                         && (directory == nil || LaneStatusMatch.normalizedPath(lane.path) == LaneStatusMatch.normalizedPath(directory!))
                 }
                 if already { continue }
-                let id = open(AgentLaunch(command: wanted, directory: directory), focus: false, show: false, start: false)
+                let id = open(AgentLaunch(command: wanted, directory: directory), focus: false, show: false, start: false, origin: .system)
                 if let title, !title.isEmpty { lanes.rename(id, to: title) }
                 lanes.move(id, to: sectionName)
                 if saved.pinned == true { lanes.setPinned(id, true) }
@@ -614,7 +615,7 @@ final class AgentTerminalStore: ObservableObject {
             }
         }
         if first == nil && show == nil { return }
-        if let first { lanes.open(first, focus: true) }
+        if let first { lanes.open(first, focus: true, origin: origin) }
         if show ?? workspace.show ?? true {
             lanes.showDock()
             isMaximized = workspace.fullWindow ?? false
@@ -655,7 +656,7 @@ final class AgentTerminalStore: ObservableObject {
                     || TerminalWorkspaceBaseline.normalized(directory!) == TerminalWorkspaceBaseline.normalized(Self.workspaceDirectory()) {
                     continue
                 }
-                let id = open(AgentLaunch(command: command, directory: directory), focus: false, show: false, start: false)
+                let id = open(AgentLaunch(command: command, directory: directory), focus: false, show: false, start: false, origin: .system)
                 if let title = saved.name, !title.isEmpty { lanes.rename(id, to: title) }
                 lanes.move(id, to: name == "Sessions" ? nil : name)
                 if saved.pinned == true { lanes.setPinned(id, true) }
@@ -735,7 +736,7 @@ final class AgentTerminalStore: ObservableObject {
             .filter { scope.contains(directory: $0.directory) }.compactMap(\.rowKey))
         for (id, row) in rows where !wanted.contains(row.entryId ?? row.directory) && lanes.sessions[id]?.isStarted != true {
             rows.removeValue(forKey: id)
-            lanes.close(id)
+            lanes.close(id, origin: .system)   // a row left the workspace
         }
         let repoIdByDirectory = repoIdsByDirectory()
         defer {
@@ -762,7 +763,7 @@ final class AgentTerminalStore: ObservableObject {
                                      directory: URL(fileURLWithPath: path, isDirectory: true),
                                      backendID: saved.command.map(backendID(for:)) ?? Self.followsDefaultID,
                                      isClosable: true, section: name)
-                lanes.add(lane, focus: false, open: false)
+                lanes.add(lane, focus: false, open: false, origin: .system)
                 // The workspace says where a repository row goes; a section
                 // the list remembers from before it was regrouped gives way.
                 if let assigned = lanes.layout.assignments[id], assigned != name { lanes.move(id, to: name) }
@@ -909,7 +910,7 @@ final class AgentTerminalStore: ObservableObject {
         }
         for (id, _) in rows where lanes.sessions[id]?.isStarted != true {
             rows.removeValue(forKey: id)
-            lanes.close(id)
+            lanes.close(id, origin: .system)   // a row left the workspace
         }
         applyBaselineToList()
     }

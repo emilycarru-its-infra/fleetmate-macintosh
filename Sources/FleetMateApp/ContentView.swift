@@ -156,9 +156,9 @@ struct ContentView: View {
                 terminals.reloadWorkspaces()
                 if !AppEdition.current.isTicketsOnly, !terminals.hasOwnSessions,
                    let workspace = terminals.workspaceFile.launchWorkspace {
-                    terminals.open(workspace: workspace)
+                    terminals.open(workspace: workspace, origin: .system)
                 } else if appState.agentAutoStart && !terminals.hasOwnSessions && !terminals.hasRepoRows {
-                    terminals.open(appState.agentDefaultLaunch, focus: false, show: false)
+                    terminals.open(appState.agentDefaultLaunch, focus: false, show: false, origin: .system)
                 }
                 writeAgentContext()
             }

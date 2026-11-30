@@ -69,9 +69,9 @@ extension AppState {
             !store.isDetached(lane.id) && lane.directory.map {
                 AgentLaneStore.canonicalFolder($0).path == key
             } == true
-        }?.id ?? terminals.open(AgentLaunch(command: agentDefaultLaunch.command, directory: folder), focus: true, show: true)
+        }?.id ?? terminals.open(AgentLaunch(command: agentDefaultLaunch.command, directory: folder), focus: true, show: true, origin: .person)
         store.showDock()
-        store.open(id, focus: true)
+        store.open(id, focus: true, origin: .person)
         Task { @MainActor [weak self] in
             for _ in 0..<60 {
                 if let session = store.sessions[id], session.programIsForeground, session.view.acceptsBracketedPaste {

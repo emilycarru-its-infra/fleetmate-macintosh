@@ -54,24 +54,24 @@ struct AgentTerminalDock: View {
     private var newSessionMenu: some View {
         HStack(spacing: 0) {
             Button {
-                store.open(defaultLaunch)
+                store.open(defaultLaunch, origin: .person)
             } label: {
                 Label("New Session", systemImage: "plus").labelStyle(.iconOnly)
             }
             .buttonStyle(.borderless)
             .help("New session (⌘T)")
             Menu {
-                Button("New \(defaultLaunch.label)") { store.open(defaultLaunch) }
+                Button("New \(defaultLaunch.label)") { store.open(defaultLaunch, origin: .person) }
                 Divider()
                 ForEach(AgentLaunch.installedPresets, id: \.command) { preset in
-                    Button(preset.label) { store.open(AgentLaunch(command: preset.command)) }
+                    Button(preset.label) { store.open(AgentLaunch(command: preset.command), origin: .person) }
                 }
                 if !repos.isEmpty {
                     Divider()
                     Section("Open in repository") {
                         ForEach(repos, id: \.self) { repo in
                             Button((repo as NSString).lastPathComponent) {
-                                store.open(AgentLaunch(command: defaultLaunch.command, directory: repo))
+                                store.open(AgentLaunch(command: defaultLaunch.command, directory: repo), origin: .person)
                             }
                         }
                     }
@@ -107,7 +107,7 @@ struct AgentTerminalDock: View {
         } description: {
             Text("Start a session, or clone a repository to get a row for it.")
         } actions: {
-            Button("New Session") { store.open(defaultLaunch) }
+            Button("New Session") { store.open(defaultLaunch, origin: .person) }
             if !store.hasRepoCheckouts { Button("Clone a Repository in Repos…") { store.showRepos?() } }
         }
     }
@@ -150,7 +150,7 @@ struct AgentWorkspaceMenuContent: View {
             Section("Open Workspace") {
                 ForEach(file.workspaces, id: \.name) { workspace in
                     Button("\(workspace.name) — \(workspace.sessionCount == 1 ? "1 session" : "\(workspace.sessionCount) sessions")") {
-                        store.open(workspace: workspace, show: true)
+                        store.open(workspace: workspace, show: true, origin: .person)
                     }
                 }
             }

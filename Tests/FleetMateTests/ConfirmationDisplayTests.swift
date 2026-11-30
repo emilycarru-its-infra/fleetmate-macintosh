@@ -186,48 +186,100 @@ final class ConfirmationDisplayTests: XCTestCase {
             t.start()
         }
 
-        /// Reads and discards what the program writes, so a real output wait can finish in a test that does not
-        /// otherwise read the terminal. The reader owns its own copy of the descriptor, so a descriptor number that
-        /// is reused later can never confuse it, and it always stops and closes that copy before the pty is closed.
+        // MARK: Closing, in an order that never closes a descriptor another thread could be using.
+        //
+        // Who uses what: the code under test (the "decider" thread) reads and writes the slave; a background
+        // reader, when a test starts one, drains the master through its own copy of that descriptor; the test
+        // thread writes to and reads from the master. In the terminal mode these tests use (canonical, echo on)
+        // a read on the slave returns when a full line arrives, so a newline written through the master ends
+        // it. Closing the master is not relied on to end that read.
+        //
+        // Order, in `finish()`:
+        //  1. While the master reader still drains output (so nothing waits on unread output), write a newline
+        //     through the master to end a read the decider is still waiting in, then wait for the decider to
+        //     return, with a time limit.
+        //  2. Only then wake the reader through its own pipe and wait for it to finish, with a time limit.
+        //  3. Only then close the master, then the slave. Each descriptor has one owner and is closed once.
+        // If a thread does not finish in time the test fails clearly, and nothing it could still be using is
+        // closed: leaking it until the test process ends is better than hanging.
+
+        /// A background reader that drains the master. It owns its copy of the descriptor and its end of a wake
+        /// pipe, and closes both when it ends; the session owns the other end of the pipe.
+        private struct Reader { let wake: Int32; let done: DispatchSemaphore }
+
         func readMasterInBackground() {
             let own = dup(master)
-            guard own >= 0 else { return }
+            var pipeFDs: [Int32] = [0, 0]
+            guard own >= 0, pipe(&pipeFDs) == 0 else { if own >= 0 { close(own) }; XCTFail("could not set up a reader"); return }
+            let (wakeRead, wakeWrite) = (pipeFDs[0], pipeFDs[1])
             let done = DispatchSemaphore(value: 0)
-            lock.lock(); readerDone.append(done); lock.unlock()
-            Session.readerStarted()
+            lock.lock(); readers.append(Reader(wake: wakeWrite, done: done)); lock.unlock()
+            Session.counter.lock(); Session.liveReaders += 1; Session.counter.unlock()
             Thread {
                 var buffer = [UInt8](repeating: 0, count: 512)
-                var pollFD = pollfd(fd: own, events: Int16(POLLIN | POLLHUP), revents: 0)
-                while !self.readerShouldStop() {
-                    if poll(&pollFD, 1, 50) > 0, pollFD.revents & Int16(POLLIN) != 0 {
-                        if read(own, &buffer, buffer.count) <= 0 { break }
-                    } else if pollFD.revents & Int16(POLLHUP) != 0 { break }
+                var fds = [pollfd(fd: own, events: Int16(POLLIN), revents: 0), pollfd(fd: wakeRead, events: Int16(POLLIN), revents: 0)]
+                loop: while true {
+                    if poll(&fds, 2, -1) < 0 { if errno == EINTR { continue }; break }
+                    if fds[1].revents != 0 { break loop }
+                    if fds[0].revents & Int16(POLLIN) != 0 { if read(own, &buffer, buffer.count) <= 0 { break loop } }
+                    else if fds[0].revents != 0 { break loop }
                 }
-                close(own)
-                Session.readerStopped()
+                close(own); close(wakeRead)
+                Session.counter.lock(); Session.liveReaders -= 1; Session.counter.unlock()
                 done.signal()
             }.start()
         }
 
-        private var stopFlag = false
-        private func readerShouldStop() -> Bool { lock.lock(); defer { lock.unlock() }; return stopFlag }
-        var readerDone: [DispatchSemaphore] = []
+        private var readers: [Reader] = []
         var deciderExited = DispatchSemaphore(value: 0)
         var deciderStarted = false
         private var masterClosed = false
         private var slaveClosed = false
+        private var leaked = false
 
         nonisolated(unsafe) static var liveReaders = 0
+        nonisolated(unsafe) static var leakedSessions = 0
         static let counter = NSLock()
-        static func readerStarted() { counter.lock(); liveReaders += 1; counter.unlock() }
-        static func readerStopped() { counter.lock(); liveReaders -= 1; counter.unlock() }
 
-        /// Stops every reader and waits for it, then closes the master. Safe to call twice.
+        /// Wakes and ends every reader and waits for it; false if one did not finish in time.
+        private func stopReaders() -> Bool {
+            lock.lock(); let all = readers; readers = []; lock.unlock()
+            var clean = true
+            for reader in all {
+                var byte: UInt8 = 1
+                _ = write(reader.wake, &byte, 1)
+                if reader.done.wait(timeout: .now() + 3) != .success { clean = false } else { close(reader.wake) }
+            }
+            return clean
+        }
+
+        /// Closes the master for a test that wants end of input to reach the code. Only when no reader could still
+        /// be using it, and only once.
         func closeMaster() {
-            lock.lock(); stopFlag = true; let readers = readerDone; lock.unlock()
-            for done in readers { _ = done.wait(timeout: .now() + 3) }
+            guard stopReaders() else { markLeaked("a reader did not finish before the master was closed"); return }
             lock.lock(); let already = masterClosed; masterClosed = true; lock.unlock()
             if !already { close(master) }
+        }
+
+        private func markLeaked(_ why: String) {
+            lock.lock(); let first = !leaked; leaked = true; lock.unlock()
+            if first { Session.counter.lock(); Session.leakedSessions += 1; Session.counter.unlock() }
+            XCTFail("\(why); its descriptors are left open until the test process ends")
+        }
+
+        /// Always finishes. Safe to call twice.
+        func finish() {
+            lock.lock(); let started = deciderStarted; let stopped = leaked; let masterGone = masterClosed; lock.unlock()
+            if stopped { return }
+            if started {
+                if !masterGone { var newline: UInt8 = 10; _ = write(master, &newline, 1) }
+                if deciderExited.wait(timeout: .now() + 3) != .success { markLeaked("the code under test did not return"); return }
+                lock.lock(); deciderStarted = false; lock.unlock()
+            }
+            guard stopReaders() else { markLeaked("a reader did not finish"); return }
+            lock.lock(); let mClosed = masterClosed; masterClosed = true; let sClosed = slaveClosed; slaveClosed = true; lock.unlock()
+            if !mClosed { close(master) }
+            if !sClosed { close(slave) }
         }
 
         func put(_ text: String) { _ = text.withCString { write(master, $0, strlen($0)) } }
@@ -265,16 +317,6 @@ final class ConfirmationDisplayTests: XCTestCase {
             guard finished.wait(timeout: .now() + timeout) == .success else { return nil }
             lock.lock(); defer { lock.unlock() }
             return outcome
-        }
-
-        /// Always finishes: readers stop first, then the master closes (which ends any read still waiting on the
-        /// terminal), then the code that was running is given time to return, then the slave closes. Safe to call twice.
-        func finish() {
-            closeMaster()
-            lock.lock(); let started = deciderStarted; lock.unlock()
-            if started { _ = deciderExited.wait(timeout: .now() + 3) }
-            lock.lock(); let already = slaveClosed; slaveClosed = true; lock.unlock()
-            if !already { close(slave) }
         }
     }
 
@@ -389,7 +431,7 @@ final class ConfirmationDisplayTests: XCTestCase {
             session.readMasterInBackground()
             session.put("yes\n")
             session.start(failWrite: round % 3 == 0, failDrain: round % 3 == 1)
-            _ = session.result()
+            if round % 3 != 2 { _ = session.result() }   // the other rounds leave the code waiting for an answer, which finish() ends
             session.finish()
             session.finish()
         }
@@ -397,13 +439,13 @@ final class ConfirmationDisplayTests: XCTestCase {
         func throwing() throws {
             let session = try XCTUnwrap(Session())
             defer { session.finish() }
-            session.readMasterInBackground()
             session.start()
             XCTAssertTrue(session.waitForQuestion())
             throw StopTheTest()
         }
         for _ in 0..<20 { XCTAssertThrowsError(try throwing()) }
         XCTAssertEqual(Session.liveReaders, readersBefore, "no reader thread is left running")
+        XCTAssertEqual(Session.leakedSessions, 0, "no session had to leak a thread")
         XCTAssertEqual(try openDescriptors(), before, "no descriptor is left open")
     }
 

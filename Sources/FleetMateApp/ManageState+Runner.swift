@@ -44,9 +44,9 @@ extension ManageState {
         return category.id
     }
 
-    func addCommand(toCategoryID categoryID: UUID, label: String, command: String, picked: CommandTrustLevel) {
+    func addCommand(toCategoryID categoryID: UUID, label: String, command: String, picked: CommandTrustLevel, touched: Bool) {
         guard let index = commandCategories.firstIndex(where: { $0.id == categoryID }) else { return }
-        let entry = ManageCommand(label: label, command: command, trustLevel: ManageCommand.levelToStore(current: nil, picked: picked, touched: true, text: command))
+        let entry = ManageCommand.added(label: label, command: command, picked: picked, touched: touched)
         commandCategories[index].commands.append(entry)
         saveLibrary()
         selectedCategoryID = categoryID
@@ -59,8 +59,7 @@ extension ManageState {
     func editCommand(id: UUID, inCategoryID categoryID: UUID, label: String, command: String, picked: CommandTrustLevel, touched: Bool) {
         guard let categoryIndex = commandCategories.firstIndex(where: { $0.id == categoryID }),
               let index = commandCategories[categoryIndex].commands.firstIndex(where: { $0.id == id }) else { return }
-        let level = ManageCommand.levelToStore(current: commandCategories[categoryIndex].commands[index], picked: picked, touched: touched, text: command)
-        commandCategories[categoryIndex].commands[index] = ManageCommand(id: id, label: label, command: command, trustLevel: level)
+        commandCategories[categoryIndex].commands[index] = commandCategories[categoryIndex].commands[index].edited(label: label, command: command, picked: picked, touched: touched)
         saveLibrary()
     }
 

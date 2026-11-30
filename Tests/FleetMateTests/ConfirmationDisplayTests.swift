@@ -139,17 +139,40 @@ final class ConfirmationDisplayTests: XCTestCase {
 
         func note(_ e: String) { lock.lock(); events.append(e); lock.unlock() }
 
-        func terminal(failWrite: Bool = false, failClear: Bool = false) -> CliConfirmation.Terminal {
+        var clearCalls = 0
+
+        /// A terminal built from the real calls, with each step recorded and, where a test asks, made to fail
+        /// or to have text arrive while it runs.
+        func terminal(failWrite: Bool = false, failClear: Bool = false, failDrain: Bool = false, failSecondClear: Bool = false,
+                      typeDuringWrite: String? = nil, typeDuringDrain: String? = nil) -> CliConfirmation.Terminal {
             CliConfirmation.Terminal(
                 isTerminal: { isatty($0) == 1 },
-                clearWaitingInput: { fd in self.note("clear"); return failClear ? false : tcflush(fd, TCIFLUSH) == 0 },
-                write: { fd, bytes in self.note("write"); return failWrite ? false : CliConfirmation.writeAll(fd, bytes) },
+                clearWaitingInput: { fd in
+                    self.note("clear"); self.clearCalls += 1
+                    if self.clearCalls == 1 && failClear { return false }
+                    if self.clearCalls == 2 && failSecondClear { return false }
+                    return tcflush(fd, TCIFLUSH) == 0
+                },
+                write: { fd, bytes in
+                    self.note("write")
+                    if failWrite { return false }
+                    let ok = CliConfirmation.writeAll(fd, bytes)
+                    if let text = typeDuringWrite { self.put(text) }
+                    return ok
+                },
+                drainOutput: { fd in
+                    self.note("drain")
+                    if let text = typeDuringDrain { self.put(text) }
+                    return failDrain ? false : CliConfirmation.drain(fd)
+                },
                 readLine: { fd in self.note("read"); return CliConfirmation.readLine(from: fd) }
             )
         }
 
-        func start(needsQuestion: Bool = true, yes: Bool = false, failWrite: Bool = false, failClear: Bool = false) {
-            let terminal = terminal(failWrite: failWrite, failClear: failClear)
+        func start(needsQuestion: Bool = true, yes: Bool = false, failWrite: Bool = false, failClear: Bool = false, failDrain: Bool = false,
+                   failSecondClear: Bool = false, typeDuringWrite: String? = nil, typeDuringDrain: String? = nil) {
+            let terminal = terminal(failWrite: failWrite, failClear: failClear, failDrain: failDrain, failSecondClear: failSecondClear,
+                                    typeDuringWrite: typeDuringWrite, typeDuringDrain: typeDuringDrain)
             let t = Thread {
                 self.lock.lock(); self.threadID = pthread_self(); self.lock.unlock()
                 let result = CliConfirmation.decide(needsQuestion: needsQuestion, yes: yes, inputFD: self.slave, outputFD: self.slave, terminal: terminal)
@@ -159,6 +182,20 @@ final class ConfirmationDisplayTests: XCTestCase {
             }
             thread = t
             t.start()
+        }
+
+        /// Reads and discards what the program writes, so a real output wait can finish in a test that does not
+        /// otherwise read the terminal. Without a reader, waiting for the output would not end.
+        func readMasterInBackground() {
+            let fd = master
+            Thread {
+                var buffer = [UInt8](repeating: 0, count: 512)
+                var pollFD = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let deadline = Date().addingTimeInterval(10)
+                while Date() < deadline {
+                    if poll(&pollFD, 1, 100) > 0 { if read(fd, &buffer, buffer.count) <= 0 { return } }
+                }
+            }.start()
         }
 
         func put(_ text: String) { _ = text.withCString { write(master, $0, strlen($0)) } }
@@ -173,9 +210,21 @@ final class ConfirmationDisplayTests: XCTestCase {
                 if poll(&pollFD, 1, 100) > 0 {
                     let n = read(master, &buffer, buffer.count)
                     if n > 0 { collected.append(contentsOf: buffer[0..<n]) }
-                    if String(decoding: collected, as: UTF8.self).contains(CliConfirmation.question) { return true }
+                    if String(decoding: collected, as: UTF8.self).contains(CliConfirmation.question) { return awaitRead() }
                     if n <= 0 { return false }
                 }
+            }
+            return false
+        }
+
+        /// The question is on screen; now wait until the code has cleared input a second time and is reading, so an
+        /// answer typed next is a real one and not one the second clear is meant to discard.
+        func awaitRead() -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                lock.lock(); let last = events.last; lock.unlock()
+                if last == "read" { return true }
+                usleep(10_000)
             }
             return false
         }
@@ -197,7 +246,7 @@ final class ConfirmationDisplayTests: XCTestCase {
         XCTAssertNil(session.outcome, "nothing was decided before an answer")
         session.put("yes\n")
         XCTAssertEqual(session.result(), .proceed)
-        XCTAssertEqual(session.events, ["clear", "write", "read"], "waiting input is cleared, then the question is written, then an answer is read")
+        XCTAssertEqual(session.events, ["clear", "write", "drain", "clear", "read"], "clear, write, wait for the output, clear again, then read")
         XCTAssertEqual(session.runs, 1)
     }
 
@@ -281,7 +330,7 @@ final class ConfirmationDisplayTests: XCTestCase {
         XCTAssertTrue(session.waitForQuestion())
         XCTAssertEqual(writes.count, 1, "one write for the details and the question")
         XCTAssertEqual(String(decoding: writes[0], as: UTF8.self), "script: echo ok\nmachine: lab-01 10.0.0.1\n" + CliConfirmation.question)
-        XCTAssertEqual(session.events, ["clear", "write", "read"])
+        XCTAssertEqual(session.events, ["clear", "write", "drain", "clear", "read"])
         session.put("no\n")
         XCTAssertNotNil(session.finished.wait(timeout: .now() + 5) == .success ? true : nil)
     }
@@ -332,6 +381,46 @@ final class ConfirmationDisplayTests: XCTestCase {
         XCTAssertEqual(clearFails.runs, 0)
     }
 
+    func testAnAnswerTypedWhileTheQuestionIsBeingWrittenOrDrainedNeverConfirmsIt() throws {
+        for (label, duringWrite, duringDrain) in [("write", "yes\n", nil as String?), ("drain", nil as String?, "yes\n")] {
+            let session = try XCTUnwrap(Session())
+            defer { session.finish() }
+            session.start(typeDuringWrite: duringWrite, typeDuringDrain: duringDrain)
+            XCTAssertTrue(session.waitForQuestion(), label)
+            XCTAssertNil(session.outcome, "the yes that arrived during the \(label) was thrown away, so nothing was decided yet")
+            session.put("no\n")
+            XCTAssertEqual(session.result(), .refused("Cancelled."), label)
+            XCTAssertEqual(session.runs, 0, label)
+            XCTAssertEqual(session.events, ["clear", "write", "drain", "clear", "read"], label)
+        }
+        let after = try XCTUnwrap(Session())
+        defer { after.finish() }
+        after.start(typeDuringWrite: "yes\n")
+        XCTAssertTrue(after.waitForQuestion())
+        after.put("yes\n")
+        XCTAssertEqual(after.result(), .proceed, "an answer typed after the question is on screen still works")
+        XCTAssertEqual(after.runs, 1)
+    }
+
+    func testEachStepFailingRefusesBeforeAnyAnswerIsRead() throws {
+        let cases: [(String, (Session) -> Void, [String], CliConfirmation.Outcome)] = [
+            ("first clear", { $0.start(failClear: true) }, ["clear"], .refused(CliConfirmation.cannotClearInput)),
+            ("write", { $0.start(failWrite: true) }, ["clear", "write"], .refused(CliConfirmation.questionNotVisible)),
+            ("drain", { $0.start(failDrain: true) }, ["clear", "write", "drain"], .refused(CliConfirmation.questionNotVisible)),
+            ("second clear", { $0.start(failSecondClear: true) }, ["clear", "write", "drain", "clear"], .refused(CliConfirmation.cannotClearInput)),
+        ]
+        for (label, begin, events, expected) in cases {
+            let session = try XCTUnwrap(Session())
+            defer { session.finish() }
+            session.put("yes\n")
+            session.readMasterInBackground()
+            begin(session)
+            XCTAssertEqual(session.result(), expected, label)
+            XCTAssertEqual(session.events, events, "\(label): nothing after the failed step, and no read")
+            XCTAssertEqual(session.runs, 0, label)
+        }
+    }
+
     func testAPipeARedirectedInputOrAnOutputThatIsNotATerminalNeverConfirm() throws {
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(pipe(&fds), 0)
@@ -356,6 +445,7 @@ final class ConfirmationDisplayTests: XCTestCase {
         var wasRead = false
         var stand = CliConfirmation.Terminal.system
         stand.readLine = { _ in wasRead = true; return nil }
+        stand.drainOutput = { _ in true }
         XCTAssertEqual(CliConfirmation.decide(needsQuestion: true, yes: false, inputFD: session.slave, outputFD: out[1], terminal: stand), .refused(CliConfirmation.questionNotVisible), "a terminal in with output redirected away")
         XCTAssertFalse(wasRead, "nothing was read")
     }

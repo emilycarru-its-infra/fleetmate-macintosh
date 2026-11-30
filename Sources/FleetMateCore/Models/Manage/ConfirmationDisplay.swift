@@ -107,12 +107,15 @@ public enum CliConfirmation {
         public var isTerminal: (Int32) -> Bool
         public var clearWaitingInput: (Int32) -> Bool
         public var write: (Int32, [UInt8]) -> Bool
+        /// Waits until everything written has gone out to the terminal.
+        public var drainOutput: (Int32) -> Bool
         public var readLine: (Int32) -> String?
 
         public static let system = Terminal(
             isTerminal: { isatty($0) == 1 },
             clearWaitingInput: { tcflush($0, TCIFLUSH) == 0 },
             write: { CliConfirmation.writeAll($0, $1) },
+            drainOutput: { CliConfirmation.drain($0) },
             readLine: { CliConfirmation.readLine(from: $0) }
         )
     }
@@ -120,8 +123,9 @@ public enum CliConfirmation {
     /// Whether to run. A command that needs no question, or `yes`, does not ask, and nothing is cleared
     /// or written then. Otherwise both ends must be terminals; input that was waiting on this terminal
     /// is thrown away (a shared terminal's queued keystrokes go with it), `preface` and the question are
-    /// written in full in one write, and only then is one complete line read. A failure at any step
-    /// refuses. A write that succeeds does not show that anyone read it.
+    /// written in full in one write, the output is drained, input is cleared a second time, and only then
+    /// is one complete line read. A failure at any step refuses. Text pasted after the second clear can
+    /// still be taken as the answer, and a write that succeeds does not show that anyone read it.
     public static func decide(needsQuestion: Bool, yes: Bool, inputFD: Int32 = STDIN_FILENO, outputFD: Int32 = STDERR_FILENO,
                               preface: String = "", terminal: Terminal = .system) -> Outcome {
         if !needsQuestion || yes { return .proceed }
@@ -131,8 +135,21 @@ public enum CliConfirmation {
         // The text the person has to read and the question go out in one write, so nothing else can
         // land between them, and if it cannot be written in full nothing is read or run.
         guard terminal.write(outputFD, Array((preface + question).utf8)) else { return .refused(questionNotVisible) }
+        // Wait until it has gone out, then throw away whatever arrived while it was being written, so
+        // an answer typed or pasted before the question was fully on screen cannot answer it.
+        guard terminal.drainOutput(outputFD) else { return .refused(questionNotVisible) }
+        guard terminal.clearWaitingInput(inputFD) else { return .refused(cannotClearInput) }
         guard let answer = terminal.readLine(inputFD) else { return .refused("No answer was given. Cancelled.") }
         return answer.trimmingCharacters(in: .whitespaces).lowercased() == "yes" ? .proceed : .refused("Cancelled.")
+    }
+
+    /// Wait for the terminal to take everything written to it. Only an interruption is retried. This
+    /// can wait for as long as the terminal does not read, for example while output is paused.
+    public static func drain(_ fd: Int32) -> Bool {
+        while tcdrain(fd) != 0 {
+            if errno != EINTR { return false }
+        }
+        return true
     }
 
     /// Write all of `bytes` straight to the descriptor, with no buffering; false if any part fails.

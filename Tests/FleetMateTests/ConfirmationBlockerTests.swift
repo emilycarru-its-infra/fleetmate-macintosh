@@ -107,8 +107,51 @@ final class ConfirmationBlockerTests: XCTestCase {
         XCTAssertEqual(store(unrated, picked: .destructive, touched: true, text: "hostname"), .destructive)
         XCTAssertEqual(store(unrated, picked: .caution, touched: true, text: "hostname"), .caution, "changed and changed back through the picker still counts as choosing")
         XCTAssertEqual(store(unrated, picked: .safe, touched: true, text: "sudo reboot"), .destructive, "never below what the text reads")
-        XCTAssertEqual(store(nil, picked: .safe, touched: true, text: "hostname"), .safe, "a new command is rated by its picker")
+        XCTAssertEqual(store(nil, picked: .safe, touched: true, text: "hostname"), .safe, "a new command whose picker was used is rated by it")
+        XCTAssertNil(store(nil, picked: .safe, touched: false, text: "hostname"), "a new command whose picker was left alone is not rated")
         XCTAssertEqual(store(nil, picked: .safe, touched: true, text: "sudo rm -rf /tmp/x"), .destructive)
+    }
+
+    func testAddingACommandNeverSavesALevelNobodyChose() throws {
+        let texts = [("safe", "hostname"), ("caution", "sudo launchctl kickstart system/x"), ("dangerous", "rm -rf /tmp/x")]
+        for (kind, text) in texts {
+            let text = text
+            // Picker untouched: it showed Safe, the default. Nothing was chosen, so nothing is saved as chosen.
+            let untouched = ManageCommand.added(label: kind, command: text, picked: .safe, touched: false)
+            XCTAssertFalse(untouched.trustWasStated, "\(kind): untouched picker saves no level")
+            let reloaded = try CommandLibrary.parse(CommandLibrary.serialize([CommandCategory(name: "c", commands: [untouched])]))[0].commands[0]
+            XCTAssertFalse(reloaded.trustWasStated, "\(kind): still unrated after save and reload")
+            XCTAssertGreaterThanOrEqual(reloaded.effectiveTrust.rank, max(CommandTrustLevel.caution.rank, CommandTrustLevel.inferred(from: text).rank), "\(kind): runs as at least caution")
+            XCTAssertNotEqual(reloaded.effectiveTrust, .safe)
+            // Picker used: the person's choice, never below the text.
+            let chosen = ManageCommand.added(label: kind, command: text, picked: .safe, touched: true)
+            XCTAssertTrue(chosen.trustWasStated)
+            XCTAssertEqual(chosen.trustLevel, CommandTrustLevel.stricter(.safe, CommandTrustLevel.inferred(from: text)))
+            let reloadedChosen = try CommandLibrary.parse(CommandLibrary.serialize([CommandCategory(name: "c", commands: [chosen])]))[0].commands[0]
+            XCTAssertEqual(reloadedChosen.effectiveTrust, chosen.effectiveTrust)
+        }
+        // Safe is saved only when someone chose it.
+        XCTAssertEqual(ManageCommand.added(label: "x", command: "hostname", picked: .safe, touched: true).trustLevel, .safe)
+        XCTAssertFalse(ManageCommand.added(label: "x", command: "hostname", picked: .safe, touched: false).trustWasStated)
+        // An untouched picker that showed a stricter level than the text reads as keeps it.
+        let stricter = ManageCommand.added(label: "x", command: "hostname", picked: .destructive, touched: false)
+        XCTAssertEqual(stricter.trustLevel, .destructive)
+        XCTAssertEqual(stricter.effectiveTrust, .destructive)
+        XCTAssertNil(ManageCommand.levelToStore(current: nil, picked: .caution, touched: false, text: "rm -rf /tmp/x"), "text stricter than the untouched picker: nothing saved, and it runs as the text reads")
+    }
+
+    func testTheAppsAddAndEditPathsPassTheRealTouchedValueToTheLibrary() throws {
+        // These are app files that no test here can run, so this reads their source: the add and edit paths
+        // call the library functions with the editor's own touched value, never a constant.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let state = try String(contentsOf: root.appendingPathComponent("Sources/FleetMateApp/ManageState+Runner.swift"), encoding: .utf8)
+        let editor = try String(contentsOf: root.appendingPathComponent("Sources/FleetMateApp/Views/Manage/CommandRunnerView.swift"), encoding: .utf8)
+        XCTAssertTrue(state.contains("ManageCommand.added(label: label, command: command, picked: picked, touched: touched)"))
+        XCTAssertTrue(state.contains(".edited(label: label, command: command, picked: picked, touched: touched)"))
+        XCTAssertTrue(editor.contains("command: trimmedCommand, picked: trustLevel, touched: trustTouched)"), "add and edit both pass the editor's touched value")
+        XCTAssertEqual(editor.components(separatedBy: "touched: trustTouched)").count - 1, 2)
+        XCTAssertTrue(editor.contains("set: { trustLevel = $0; trustTouched = true }"), "only the picker sets it")
+        XCTAssertFalse(editor.contains("trustTouched = true }\n") && editor.components(separatedBy: "trustTouched = true").count - 1 > 1, "nothing else sets it")
     }
 
     func testAnEntryThatGainedARatingWhileTheEditorWasOpenKeepsTheStricterOne() {

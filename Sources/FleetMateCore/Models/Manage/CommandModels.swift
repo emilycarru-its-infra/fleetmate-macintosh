@@ -163,11 +163,26 @@ extension ManageCommand {
     /// - A command that gained a stated level while the editor was open keeps the stricter of the two.
     public static func levelToStore(current: ManageCommand?, picked: CommandTrustLevel, touched: Bool, text: String) -> CommandTrustLevel? {
         let inferred = CommandTrustLevel.inferred(from: text)
-        guard let current else { return CommandTrustLevel.stricter(picked, inferred) }
         if touched { return CommandTrustLevel.stricter(picked, inferred) }
+        guard let current else {
+            // A new command whose picker was left alone: nothing was chosen, so nothing is saved as chosen,
+            // unless the picker showed a stricter level than the text reads as, which is kept.
+            return picked.rank > inferred.rank ? picked : nil
+        }
         let shown = CommandTrustLevel.stricter(picked, current.trustLevel)
         if current.trustWasStated { return CommandTrustLevel.stricter(shown, inferred) }
         return inferred.rank >= shown.rank ? nil : shown
+    }
+
+    /// A command added from the editor. The app's add path is this function.
+    public static func added(label: String, command: String, picked: CommandTrustLevel, touched: Bool) -> ManageCommand {
+        ManageCommand(label: label, command: command, trustLevel: levelToStore(current: nil, picked: picked, touched: touched, text: command))
+    }
+
+    /// A command after an edit from the editor, keeping its identity. The app's edit path is this function.
+    public func edited(label: String, command: String, picked: CommandTrustLevel, touched: Bool) -> ManageCommand {
+        ManageCommand(id: id, label: label, command: command,
+                      trustLevel: Self.levelToStore(current: self, picked: picked, touched: touched, text: command))
     }
 }
 

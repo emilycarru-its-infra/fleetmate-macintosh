@@ -424,6 +424,14 @@ struct CommandEditorSheet: View {
 
     private static let newCategorySentinel = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
 
+    /// Whether saving now, with the picker untouched, would leave the command without a level.
+    private var leavesUnrated: Bool {
+        switch mode {
+        case .add: return true
+        case .edit(_, let command): return !command.trustWasStated
+        }
+    }
+
     private var isAddMode: Bool { if case .add = mode { return true }; return false }
 
     private var canSave: Bool {
@@ -477,7 +485,7 @@ struct CommandEditorSheet: View {
                     .appFont(.subheadline, design: .monospaced)
                     .frame(minHeight: 72, maxHeight: 140)
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
-                Text("Use <PLACEHOLDER> tokens for values to prompt for; names containing PASSWORD, SECRET or TOKEN are masked.")
+                Text("Text with <PLACEHOLDER> tokens cannot run yet; no command has been approved to take values.")
                     .appFont(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -490,6 +498,12 @@ struct CommandEditorSheet: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                if !trustTouched && trustLevel.rank <= inferred.rank && leavesUnrated {
+                    Text("No level chosen. It is saved without one, and runs as at least caution until you pick a level.")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if trustLevel.rank > inferred.rank && !trustTouched, case .edit(_, let command) = mode, !command.trustWasStated {
                     Text("The text now reads as \(inferred.label.lowercased()), but this entry will keep the \(trustLevel.label.lowercased()) level it showed. It is stored as the entry's level, not as one you chose.")
                         .appFont(.caption)
@@ -557,7 +571,7 @@ struct CommandEditorSheet: View {
                 guard let id = selectedCategoryID else { return }
                 categoryID = id
             }
-            manage.addCommand(toCategoryID: categoryID, label: trimmedLabel, command: trimmedCommand, picked: trustLevel)
+            manage.addCommand(toCategoryID: categoryID, label: trimmedLabel, command: trimmedCommand, picked: trustLevel, touched: trustTouched)
         case .edit(let categoryID, let command):
             manage.editCommand(id: command.id, inCategoryID: categoryID, label: trimmedLabel, command: trimmedCommand, picked: trustLevel, touched: trustTouched)
         }

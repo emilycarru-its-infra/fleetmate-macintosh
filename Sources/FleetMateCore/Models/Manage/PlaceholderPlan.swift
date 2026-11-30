@@ -250,6 +250,9 @@ struct PlaceholderPlan {
     enum Shown {
         case text(String)
         case hidden
+        /// A placeholder with no acceptable value yet. It shows in angle marks that no typed text can
+        /// produce, so a typed `<NAME>` never looks like an unfilled one.
+        case unfilled(String)
     }
 
     /// Every word as shown, one quoted string each. This is the one place values are turned
@@ -261,6 +264,7 @@ struct PlaceholderPlan {
             switch value(index, token) {
             case .text(let text): return PlaceholderCommand.escaped(text)
             case .hidden: return PlaceholderCommand.hiddenMark
+            case .unfilled(let token): return "\u{27E8}" + token.dropFirst().dropLast() + "\u{27E9}"
             }
         }
         return words.map { word in

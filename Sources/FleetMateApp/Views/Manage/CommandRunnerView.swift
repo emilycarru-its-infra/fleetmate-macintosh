@@ -70,7 +70,7 @@ struct CommandToolbar: View {
             }
         }
         .sheet(item: $pendingRun) { run in
-            RunConfirmationSheet(manage: manage, initial: run)
+            RunConfirmationSheet(manage: manage, initial: run).id(run.id)
         }
     }
 
@@ -199,16 +199,16 @@ struct CommandToolbar: View {
             placeholderTemplate = template
             return
         }
-        requestRun(payload: .typed(run.script), label: run.label, trust: run.trust, recordHistory: true, seenTargets: nil)
+        requestRun(payload: .typed(run.script), label: run.label, trust: run.trust, recordHistory: true, seenTargets: nil, basis: run.basis)
     }
 
     private func requestRun(payload: ConfirmedRun.Payload, label: String, trust: CommandTrustLevel, recordHistory: Bool,
-                            seenTargets: TargetSnapshot?, afterSheet: Bool = false) {
+                            seenTargets: TargetSnapshot?, afterSheet: Bool = false, basis: ConfirmedRun.RatingBasis = .text) {
         let now = manage.currentSnapshot()
         let confirmed: ConfirmedRun
         switch payload {
-        case .typed(let script): confirmed = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: recordHistory, targets: now.targets)
-        case .filled(let command): confirmed = ConfirmedRun(filled: command, label: label, trust: trust, recordHistory: recordHistory, targets: now.targets)
+        case .typed(let script): confirmed = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: recordHistory, targets: now.targets, basis: basis)
+        case .filled(let command): confirmed = ConfirmedRun(filled: command, label: label, trust: trust, recordHistory: recordHistory, targets: now.targets, basis: basis)
         case .package: return
         }
         let decision = RunDecision.decide(trust: trust, filled: confirmed.isFilled, seen: seenTargets, current: now)
@@ -256,13 +256,15 @@ struct TrustBadge: View {
 
 /// Shows exactly what will run and where, and runs exactly that. The command text, the
 /// label, the trust level and the machines with their addresses are all taken from one saved
-/// value. If the machines change while it is open, nothing runs and the new list is shown to
-/// confirm again, in this same sheet.
+/// value (`confirmed`), and both what is shown and what runs read it, so a replaced or reopened
+/// sheet cannot show one command and run another. If the machines change while it is open,
+/// nothing runs and the new list is shown to confirm again, in this same sheet.
 struct RunConfirmationSheet: View {
     @ObservedObject var manage: ManageState
     @State private var confirmed: ConfirmedRun
     @State private var reconfirm: Bool
     @State private var notice: String?
+    @State private var armed = false
     @Environment(\.dismiss) private var dismiss
 
     init(manage: ManageState, initial: PendingRun) {
@@ -273,74 +275,14 @@ struct RunConfirmationSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(confirmed.trust.warningTitle).appFont(.headline)
-            Text(confirmed.trust.warningMessage).appFont(.callout).foregroundStyle(.secondary)
-            Text("Label: \(confirmed.labelDisplay)").appFont(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-
-            if reconfirm {
-                Text(RunAttempt.machinesChanged.message ?? "").appFont(.callout).foregroundStyle(Color.manageWarning)
+        ConfirmationSheetContent(confirmed: confirmed, reconfirm: reconfirm, notice: notice, armed: armed,
+                                 onCancel: { dismiss() }, onRun: { runConfirmed() })
+            .onExitCommand { dismiss() }
+            .task {
+                // A key held down when the sheet opens cannot press anything: Run waits until it has been up a moment.
+                try? await Task.sleep(nanoseconds: UInt64(ConfirmationDisplay.armDelay * 1_000_000_000))
+                armed = true
             }
-            if let notice {
-                Text(notice).appFont(.callout).foregroundStyle(Color.manageFailure).fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let words = confirmed.displayWords {
-                Text("Program and arguments (values that are not shown are marked \(PlaceholderCommand.hiddenMark))").appFont(.caption).foregroundStyle(.secondary)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(words.enumerated()), id: \.offset) { index, word in
-                            Text("\(index): \(word)").appFont(.footnote, design: .monospaced).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
-                .frame(minHeight: 60, maxHeight: 180)
-            } else {
-                let lines = confirmed.scriptDisplayLines
-                Text("Exactly what will run: \(lines.count) line\(lines.count == 1 ? "" : "s"), \(confirmed.script.count) characters, shown with escapes").appFont(.caption).foregroundStyle(.secondary)
-                ScrollView([.vertical, .horizontal]) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                            Text("\(index + 1)  \(line)").appFont(.footnote, design: .monospaced).textSelection(.enabled)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
-                .frame(minHeight: 80, maxHeight: 220)
-            }
-
-            Text("\(confirmed.targets.count) saved address\(confirmed.targets.count == 1 ? "" : "es")")
-                .appFont(.caption).foregroundStyle(.secondary)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(confirmed.targets.enumerated()), id: \.offset) { _, target in
-                        Text("\(PlaceholderCommand.escaped(target.name))  \(target.user)@\(PlaceholderCommand.escaped(target.address)):\(target.port)")
-                            .appFont(.footnote, design: .monospaced)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-            .frame(minHeight: 60, maxHeight: 160)
-
-            Text(ConfirmedRun.connectionNotice)
-                .appFont(.callout)
-                .foregroundStyle(Color.manageWarning)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel(ConfirmedRun.connectionNotice)
-
-            HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Run on \(confirmed.targets.count)", role: confirmed.trust == .destructive ? .destructive : nil) { runConfirmed() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(confirmed.targets.isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 560)
     }
 
     private func runConfirmed() {
@@ -352,6 +294,11 @@ struct RunConfirmationSheet: View {
             confirmed = confirmed.retargeted(to: manage.currentSnapshot().targets)
             reconfirm = true
             notice = nil
+            armed = false
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(ConfirmationDisplay.armDelay * 1_000_000_000))
+                armed = true
+            }
         case .alreadyRunning, .refused:
             notice = attempt.message
         }
@@ -399,6 +346,13 @@ struct PlaceholderSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.secondary.opacity(0.08))
                         .cornerRadius(6)
+                        .accessibilityLabel("Resolved command: \(ConfirmationDisplay.spoken(previewText))")
+                    if let reason = runBlockedReason {
+                        Label(reason, systemImage: "xmark.octagon")
+                            .appFont(.caption)
+                            .foregroundStyle(ConfirmationColor.failure)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 
@@ -417,6 +371,13 @@ struct PlaceholderSheet: View {
         }
         .padding(20)
         .frame(width: 520)
+    }
+
+    /// Why Run is disabled, in words that hold no value, or nil when it is not.
+    private var runBlockedReason: String? {
+        do { _ = try template.resolve(values); return nil } catch {
+            return (error as? PlaceholderRefusal)?.errorDescription ?? "The values cannot be used."
+        }
     }
 
     private var previewText: String {

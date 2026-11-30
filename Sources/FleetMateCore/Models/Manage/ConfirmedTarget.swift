@@ -6,12 +6,25 @@ public struct ConfirmedTarget: Sendable, Hashable {
     public let address: String
     public let user: String
     public let port: Int
+    /// Where the scan got the address. Shown with it; it does not decide where the command goes.
+    public let source: AddressSource
 
-    public init(computer: RosterComputer, address: String, user: String, port: Int) {
+    public init(computer: RosterComputer, address: String, user: String, port: Int, source: AddressSource = .none) {
         self.computer = computer
         self.address = address
         self.user = user
         self.port = port
+        self.source = source
+    }
+
+    /// The source in words, or that it is not known.
+    public var sourceLabel: String {
+        switch source {
+        case .reportMate: "inventory"
+        case .mdns: "live lookup"
+        case .stored: "stored value"
+        case .none: "Source not known"
+        }
     }
 
     public var id: String { "\(computer.id)" }
@@ -42,7 +55,7 @@ public struct TargetSnapshot: Sendable, Equatable {
     /// does a duplicated id or address.
     public var problem: String? {
         if !unresolved.isEmpty {
-            return "No address is known for \(unresolved.joined(separator: ", ")). Nothing was started."
+            return "No address from the last scan for \(unresolved.joined(separator: ", ")). Nothing was started."
         }
         if targets.isEmpty { return "No machine is selected and online." }
         if Set(targets.map(\.id)).count != targets.count { return "Two selected machines share an id. Nothing was started." }

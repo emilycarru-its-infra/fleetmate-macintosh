@@ -167,7 +167,7 @@ final class ConfirmedRunTests: XCTestCase {
         XCTAssertEqual(confirmed.retargeted(to: [one]).targets, [one])
         let package = ConfirmedRun(package: "/tmp/example.pkg", name: "example.pkg", label: "Install example.pkg", trust: .destructive, targets: [one])
         XCTAssertEqual(package.script, "installer -pkg example.pkg -target /")
-        XCTAssertEqual(package.scriptDisplayLines, ["installer -pkg example.pkg -target /"])
+        XCTAssertTrue(package.scriptDisplayLines.joined().contains("installer -pkg"), "the sheet shows the real steps, not the history line")
     }
 
     // MARK: - Trust
@@ -230,10 +230,23 @@ final class ConfirmedRunTests: XCTestCase {
 extension ConfirmedRunTests {
     func testTheNoticeSaysOnlyWhatIsTrue() {
         let text = ConfirmedRun.connectionNotice
-        XCTAssertTrue(text.contains("saved addresses"))
-        XCTAssertTrue(text.contains("ssh settings can change where it connects"))
+        XCTAssertTrue(text.contains("Addresses come from the last scan"))
+        XCTAssertTrue(text.contains("ssh settings can change where FleetMate connects"))
         XCTAssertTrue(text.contains("does not check which Mac answers"))
         for forbidden in ["confirmed Mac", "verified", "only on this Mac"] { XCTAssertFalse(text.contains(forbidden), forbidden) }
-        XCTAssertTrue((RunAttempt.machinesChanged.message ?? "").contains("saved addresses"))
+        XCTAssertTrue((RunAttempt.machinesChanged.message ?? "").contains("last scan"))
+        XCTAssertFalse(text.contains("saved"))
+    }
+
+    func testWhatIsShownAndWhatRunsComeFromTheSameSavedValue() {
+        let run = ConfirmedRun(typed: "echo  one\ntwo ", label: "L", trust: .caution, recordHistory: true, targets: [])
+        XCTAssertEqual(run.scriptDisplayLines, ConfirmationDisplay.lines(run.script), "the lines on screen are computed from the script that runs")
+        let moved = run.retargeted(to: [])
+        XCTAssertEqual(moved.script, run.script)
+        XCTAssertEqual(moved.scriptDisplayLines, run.scriptDisplayLines)
+        XCTAssertEqual(moved.trust, run.trust)
+        let other = ConfirmedRun(typed: "echo other", label: "L", trust: .caution, recordHistory: true, targets: [])
+        XCTAssertNotEqual(other.script, run.script, "a second confirmation is a separate value; it cannot change the first")
+        XCTAssertEqual(run.script, "echo  one\ntwo ", "the first still holds its own text")
     }
 }

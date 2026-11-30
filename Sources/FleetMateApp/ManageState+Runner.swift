@@ -28,13 +28,6 @@ extension ManageState {
         return category.commands.first { $0.id == id }
     }
 
-    /// The custom command when there is one, else the picked library command.
-    var resolvedCommandString: String {
-        let custom = customCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !custom.isEmpty { return custom }
-        return selectedCommand?.command ?? ""
-    }
-
     private func saveLibrary() {
         do {
             try CommandLibrary.save(commandCategories, to: config.commandsPath.isEmpty ? store.commandsPath : config.resolvedCommandsPath)
@@ -110,28 +103,12 @@ extension ManageState {
         var unresolved: [String] = []
         for computer in onlineSelectedComputers {
             if let address = ipFor(computer), !address.isEmpty {
-                targets.append(ConfirmedTarget(computer: computer, address: address, user: user, port: port))
+                targets.append(ConfirmedTarget(computer: computer, address: address, user: user, port: port, source: scanResult(computer)?.source ?? .none))
             } else {
                 unresolved.append(computer.displayName)
             }
         }
         return TargetSnapshot(targets: targets, unresolved: unresolved)
-    }
-
-    /// Run text fixed in the app that was not confirmed on a list of machines. Text with
-    /// placeholders that nothing filled in, or with hidden values, is refused. Filled-in
-    /// templates never use this; they run through `run(_:)`.
-    @discardableResult
-    func runTypedCommand(_ script: String, label: String, recordHistory: Bool = true) -> RunAttempt {
-        if let reason = RunText.refusal(for: script) {
-            dbg.warn("Refused to run \(label): \(reason)", category: "manage")
-            return .refused(reason)
-        }
-        guard !isRunning else { return .alreadyRunning }
-        let snapshot = currentSnapshot()
-        if let problem = snapshot.problem { return .refused(problem) }
-        start(script: script, label: label, recordHistory: recordHistory, targets: snapshot.targets.map(\.runnerTarget))
-        return .ready
     }
 
     /// Run what was confirmed, on the machines and addresses it was confirmed for, after
@@ -284,20 +261,6 @@ enum ManageQuickAction: String, CaseIterable, Identifiable {
         case .logOut: "person.fill.xmark"
         case .sleep: "moon.fill"
         case .lockScreen: "lock.fill"
-        }
-    }
-
-    func confirmation(count: Int) -> (title: String, message: String) {
-        let machines = "\(count) machine\(count == 1 ? "" : "s")"
-        switch self {
-        case .restart:
-            return ("Restart \(machines)?", "This restarts every selected online machine immediately. Unsaved work is lost.")
-        case .logOut:
-            return ("Log out the current user on \(machines)?", "This logs out whoever is signed in on each machine immediately.")
-        case .sleep:
-            return ("Sleep \(machines)?", "This puts every selected online machine to sleep immediately.")
-        case .lockScreen:
-            return ("Lock the screen on \(machines)?", "This locks the screen on every selected online machine.")
         }
     }
 

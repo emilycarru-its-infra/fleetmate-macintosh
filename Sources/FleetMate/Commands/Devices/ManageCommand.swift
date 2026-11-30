@@ -270,20 +270,29 @@ struct ManageRunSubcommand: AsyncParsableCommand {
             throw ExitCode.failure
         }
 
-        if trust != .safe && !yes {
-            print("\(trust.warningTitle) \(label)".yellow.bold)
-            print(trust.warningMessage)
-            let shown = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: false, targets: [])
-            print("Exactly what will run:")
-            for (number, line) in shown.scriptDisplayLines.enumerated() { print("  \(number + 1)  \(line)") }
-            print("Targets: \(targets.count) online machine\(targets.count == 1 ? "" : "s") in \(target.name), using FleetMate's saved addresses:")
-            for t in targets { print("  \(PlaceholderCommand.escaped(t.computer.displayName))  \(PlaceholderCommand.escaped(t.ip))") }
-            print(ConfirmedRun.connectionNotice)
-            print("Type yes to continue: ", terminator: "")
-            guard let answer = readLine(), answer.trimmingCharacters(in: .whitespaces).lowercased() == "yes" else {
-                print("Cancelled.")
-                throw ExitCode.failure
+        // What is about to run is always shown, on standard error so machine-readable output stays clean.
+        let shown = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: false, targets: [])
+        func note(_ text: String) { FileHandle.standardError.write(Data((text + "\n").utf8)) }
+        let sshUser = user ?? manage.resolvedSshUser
+        let showDetails = trust != .safe || yes
+        func showRun() {
+            note("\(trust.warningTitle) \(shown.labelDisplay)")
+            note(trust.warningMessage)
+            note("Exactly what will run (\(shown.scriptDisplayLines.count) line\(shown.scriptDisplayLines.count == 1 ? "" : "s"), escaped):")
+            for (number, line) in shown.scriptDisplayLines.enumerated() { note("  \(number + 1)  \(line)") }
+            note("\(targets.count) online machine\(targets.count == 1 ? "" : "s") in \(ConfirmationDisplay.line(target.name)); addresses from the last scan, user \(ConfirmationDisplay.line(sshUser)), port \(manage.toSecureShellConfig().port):")
+            for t in targets {
+                let source = ConfirmedTarget(computer: t.computer, address: t.ip, user: sshUser, port: manage.toSecureShellConfig().port, source: results[t.computer.id]?.source ?? .none).sourceLabel
+                note("  \(ConfirmationDisplay.line(t.computer.displayName))  \(ConfirmationDisplay.line(t.ip))  (\(source))")
             }
+            note(ConfirmedRun.connectionNotice)
+        }
+        if showDetails { showRun() }
+        switch CliConfirmation.decide(trust: trust, yes: yes, prompt: { print("Type yes to continue: ", terminator: "") }) {
+        case .proceed: break
+        case .refused(let reason):
+            print(reason)
+            throw ExitCode.failure
         }
 
         if !json { print("Running \(label) on \(targets.count) machine\(targets.count == 1 ? "" : "s")…\n".cyan) }

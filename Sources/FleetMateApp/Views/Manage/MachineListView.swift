@@ -174,7 +174,7 @@ struct MachineListView: View {
 
                 ForEach(ManageQuickAction.allCases) { action in
                     Button(role: .destructive) {
-                        pendingRun = PendingRun(confirmed: ConfirmedRun(typed: action.script, label: action.title, trust: .destructive, recordHistory: true, targets: manage.currentSnapshot().targets), reconfirm: false)
+                        pendingRun = PendingRun(confirmed: ConfirmedRun(typed: action.script, label: action.title, trust: .destructive, recordHistory: true, targets: manage.currentSnapshot().targets, basis: .fixed), reconfirm: false)
                     } label: {
                         Label("\(action.title)…", systemImage: action.icon)
                     }
@@ -194,7 +194,7 @@ struct MachineListView: View {
             SSHTabPickerSheet(manage: manage, isPresented: $showSSHTabPicker)
         }
         .sheet(item: $pendingRun) { run in
-            RunConfirmationSheet(manage: manage, initial: run)
+            RunConfirmationSheet(manage: manage, initial: run).id(run.id)
         }
     }
 

@@ -175,27 +175,59 @@ final class ConfirmationDisplayTests: XCTestCase {
                                     typeDuringWrite: typeDuringWrite, typeDuringDrain: typeDuringDrain)
             let t = Thread {
                 self.lock.lock(); self.threadID = pthread_self(); self.lock.unlock()
+                defer { self.deciderExited.signal() }
                 let result = CliConfirmation.decide(needsQuestion: needsQuestion, yes: yes, inputFD: self.slave, outputFD: self.slave, terminal: terminal)
                 if result == .proceed { self.runs += 1 }
                 self.lock.lock(); self.outcome = result; self.lock.unlock()
                 self.finished.signal()
             }
             thread = t
+            lock.lock(); deciderStarted = true; lock.unlock()
             t.start()
         }
 
         /// Reads and discards what the program writes, so a real output wait can finish in a test that does not
-        /// otherwise read the terminal. Without a reader, waiting for the output would not end.
+        /// otherwise read the terminal. The reader owns its own copy of the descriptor, so a descriptor number that
+        /// is reused later can never confuse it, and it always stops and closes that copy before the pty is closed.
         func readMasterInBackground() {
-            let fd = master
+            let own = dup(master)
+            guard own >= 0 else { return }
+            let done = DispatchSemaphore(value: 0)
+            lock.lock(); readerDone.append(done); lock.unlock()
+            Session.readerStarted()
             Thread {
                 var buffer = [UInt8](repeating: 0, count: 512)
-                var pollFD = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-                let deadline = Date().addingTimeInterval(10)
-                while Date() < deadline {
-                    if poll(&pollFD, 1, 100) > 0 { if read(fd, &buffer, buffer.count) <= 0 { return } }
+                var pollFD = pollfd(fd: own, events: Int16(POLLIN | POLLHUP), revents: 0)
+                while !self.readerShouldStop() {
+                    if poll(&pollFD, 1, 50) > 0, pollFD.revents & Int16(POLLIN) != 0 {
+                        if read(own, &buffer, buffer.count) <= 0 { break }
+                    } else if pollFD.revents & Int16(POLLHUP) != 0 { break }
                 }
+                close(own)
+                Session.readerStopped()
+                done.signal()
             }.start()
+        }
+
+        private var stopFlag = false
+        private func readerShouldStop() -> Bool { lock.lock(); defer { lock.unlock() }; return stopFlag }
+        var readerDone: [DispatchSemaphore] = []
+        var deciderExited = DispatchSemaphore(value: 0)
+        var deciderStarted = false
+        private var masterClosed = false
+        private var slaveClosed = false
+
+        nonisolated(unsafe) static var liveReaders = 0
+        static let counter = NSLock()
+        static func readerStarted() { counter.lock(); liveReaders += 1; counter.unlock() }
+        static func readerStopped() { counter.lock(); liveReaders -= 1; counter.unlock() }
+
+        /// Stops every reader and waits for it, then closes the master. Safe to call twice.
+        func closeMaster() {
+            lock.lock(); stopFlag = true; let readers = readerDone; lock.unlock()
+            for done in readers { _ = done.wait(timeout: .now() + 3) }
+            lock.lock(); let already = masterClosed; masterClosed = true; lock.unlock()
+            if !already { close(master) }
         }
 
         func put(_ text: String) { _ = text.withCString { write(master, $0, strlen($0)) } }
@@ -235,7 +267,15 @@ final class ConfirmationDisplayTests: XCTestCase {
             return outcome
         }
 
-        func finish() { close(master); close(slave) }
+        /// Always finishes: readers stop first, then the master closes (which ends any read still waiting on the
+        /// terminal), then the code that was running is given time to return, then the slave closes. Safe to call twice.
+        func finish() {
+            closeMaster()
+            lock.lock(); let started = deciderStarted; lock.unlock()
+            if started { _ = deciderExited.wait(timeout: .now() + 3) }
+            lock.lock(); let already = slaveClosed; slaveClosed = true; lock.unlock()
+            if !already { close(slave) }
+        }
     }
 
     func testTheQuestionIsOnScreenBeforeTheAnswerIsReadAndAnAnswerAfterItIsAccepted() throws {
@@ -276,21 +316,21 @@ final class ConfirmationDisplayTests: XCTestCase {
 
     func testPartialInputWithNoNewlineAndEndOfInputNeverConfirm() throws {
         let partial = try XCTUnwrap(Session())
+        defer { partial.finish() }
         partial.start()
         XCTAssertTrue(partial.waitForQuestion())
         partial.put("yes")
-        close(partial.master)
+        partial.closeMaster()
         XCTAssertEqual(partial.result(), .refused("No answer was given. Cancelled."), "yes with no line feed is not an answer")
         XCTAssertEqual(partial.runs, 0)
-        close(partial.slave)
 
         let eof = try XCTUnwrap(Session())
+        defer { eof.finish() }
         eof.start()
         XCTAssertTrue(eof.waitForQuestion())
-        close(eof.master)
+        eof.closeMaster()
         XCTAssertEqual(eof.result(), .refused("No answer was given. Cancelled."))
         XCTAssertEqual(eof.runs, 0)
-        close(eof.slave)
     }
 
     func testReadLineNeedsACompleteLineAndKeepsWhatFollows() {
@@ -323,16 +363,48 @@ final class ConfirmationDisplayTests: XCTestCase {
         var terminal = base
         terminal.write = { fd, bytes in writes.append(bytes); return base.write(fd, bytes) }
         let t = Thread {
+            defer { session.deciderExited.signal() }
             _ = CliConfirmation.decide(needsQuestion: true, yes: false, inputFD: session.slave, outputFD: session.slave, preface: "script: echo ok\nmachine: lab-01 10.0.0.1\n", terminal: terminal)
             session.finished.signal()
         }
+        session.lock.lock(); session.deciderStarted = true; session.lock.unlock()
         t.start()
         XCTAssertTrue(session.waitForQuestion())
         XCTAssertEqual(writes.count, 1, "one write for the details and the question")
         XCTAssertEqual(String(decoding: writes[0], as: UTF8.self), "script: echo ok\nmachine: lab-01 10.0.0.1\n" + CliConfirmation.question)
         XCTAssertEqual(session.events, ["clear", "write", "drain", "clear", "read"])
         session.put("no\n")
-        XCTAssertNotNil(session.finished.wait(timeout: .now() + 5) == .success ? true : nil)
+        XCTAssertEqual(session.finished.wait(timeout: .now() + 5), .success, "the code returned after the answer")
+    }
+
+    private struct StopTheTest: Error {}
+
+    func testOpeningAndClosingManySessionsLeavesNoReadersAndNoDescriptorsOpen() throws {
+        func openDescriptors() throws -> Int { try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count }
+        let before = try openDescriptors()
+        let readersBefore = Session.liveReaders
+        for round in 0..<60 {
+            let session = try XCTUnwrap(Session())
+            session.readMasterInBackground()
+            session.readMasterInBackground()
+            session.put("yes\n")
+            session.start(failWrite: round % 3 == 0, failDrain: round % 3 == 1)
+            _ = session.result()
+            session.finish()
+            session.finish()
+        }
+        // The same again where the test throws part way: the cleanup still runs and still finishes.
+        func throwing() throws {
+            let session = try XCTUnwrap(Session())
+            defer { session.finish() }
+            session.readMasterInBackground()
+            session.start()
+            XCTAssertTrue(session.waitForQuestion())
+            throw StopTheTest()
+        }
+        for _ in 0..<20 { XCTAssertThrowsError(try throwing()) }
+        XCTAssertEqual(Session.liveReaders, readersBefore, "no reader thread is left running")
+        XCTAssertEqual(try openDescriptors(), before, "no descriptor is left open")
     }
 
     func testNothingIsClearedOrWrittenWhenNoQuestionIsNeeded() throws {

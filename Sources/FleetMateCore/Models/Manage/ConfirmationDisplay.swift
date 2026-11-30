@@ -144,7 +144,9 @@ public enum CliConfirmation {
     }
 
     /// Wait for the terminal to take everything written to it. Only an interruption is retried. This
-    /// can wait for as long as the terminal does not read, for example while output is paused.
+    /// has no time limit: while the terminal's output is paused (Ctrl-S) it waits until the person
+    /// resumes it (Ctrl-Q), and nothing has run in the meantime. Ctrl-C still cancels, because nothing
+    /// here catches or ignores that signal.
     public static func drain(_ fd: Int32) -> Bool {
         while tcdrain(fd) != 0 {
             if errno != EINTR { return false }

@@ -164,7 +164,7 @@ public struct PlaceholderTemplate: Identifiable, Hashable, Sendable {
         }
         return { index, token in
             if masked.contains(token) { return .hidden }
-            guard let value = texts[index] else { return .text(token) }
+            guard let value = texts[index] else { return .unfilled(token) }
             for secret in secrets {
                 if Self.overlaps(secret, value) { return .hidden }
                 if index > 0, let before = texts[index - 1], Self.crosses(secret, before, value) { return .hidden }

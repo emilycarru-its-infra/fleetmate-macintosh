@@ -73,17 +73,26 @@ struct PlaceholderPolicy: Sendable {
 
     /// The reviewed list. It is empty until commands are approved one by one.
     ///
-    /// Do not add a command until all three of these are done and reviewed:
+    /// Do not add a command until every one of these is built, tested and reviewed:
     ///  1. the confirmation shows the program and each argument separately and the machines
     ///     (`PlaceholderCommand.displayWords`, `ConfirmedRun.targetNames`);
     ///  2. filled-in templates run only through `ConfirmedRun`'s checked payload;
-    ///  3. that checked type is carried all the way to the code that sends the text:
+    ///  3. that checked type is carried all the way to the code that sends the text (F6):
     ///     `ConfirmedRun(typed:)`, `CommandRunner.run`, `SecureShellService.execute` and
     ///     `executeBatch` take any text today, so only the layout of the code keeps filled-in
-    ///     text away from them.
-    /// A value that is a secret must not be approved as a command-line argument until a safe
-    /// route exists; templates with secret-named values are refused for that reason. A test
-    /// fails when this list stops being empty, so that adding one is a decision.
+    ///     text away from them. Every public entry point takes the checked type;
+    ///  4. a minimum-visible rule (F14): a command is refused unless the person can identify
+    ///     the program, the action and every non-secret target from what is shown, and a target
+    ///     can never be a secret;
+    ///  5. a rule for short secrets. The three-character overlap rule hides ordinary values
+    ///     that share three characters with a secret, so a one-character secret hides 30 of the
+    ///     65 ordinary words in `testHidingRuleOnOrdinaryWordsAndPaths` and a two-character one
+    ///     hides 3. Set a safe minimum secret length, or refuse only where a secret cannot be
+    ///     protected, and do not weaken the hiding rule;
+    ///  6. no secret in a command-line argument, decided by the slot's rule and not by the
+    ///     placeholder's name;
+    ///  7. host-key checking before anything sends a secret (host-key checking is off today).
+    /// A test fails when this list stops being empty, so that adding one is a decision.
     static let approved = PlaceholderPolicy(rules: [])
 }
 

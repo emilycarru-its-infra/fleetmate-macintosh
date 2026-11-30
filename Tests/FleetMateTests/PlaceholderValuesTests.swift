@@ -315,7 +315,7 @@ final class PlaceholderValuesTests: XCTestCase {
         XCTAssertEqual(command.displayWords.joined(separator: " "), apartPreview.text, "preview and confirmation come from one function")
         XCTAssertFalse(command.displayWords.joined().contains("pebble-wren-4"))
         guard case .success(let partial) = found.preview(["<USERNAME>": ""], policy: policy) else { return XCTFail("no preview") }
-        XCTAssertTrue(partial.text.contains("<USERNAME>"))
+        XCTAssertTrue(partial.text.contains("\u{27E8}USERNAME\u{27E9}"))
     }
 
     func testErrorsNeverContainValues() throws {
@@ -568,9 +568,19 @@ final class PlaceholderValuesTests: XCTestCase {
 
     // MARK: - What was confirmed is what runs
 
-    func testTheApprovedListStaysEmptyUntilTheConfirmationAndCheckedRunAreReviewed() {
+    func testTheApprovedListStaysEmptyUntilEveryRequirementIsBuiltAndReviewed() {
+        let requirements = [
+            "the confirmation shows every word and the machines",
+            "filled-in text runs only through ConfirmedRun",
+            "the checked type reaches the code that sends the text, through every public entry point (F6)",
+            "a minimum-visible rule: the program, the action and every non-secret target can be identified, and a target is never a secret (F14)",
+            "a rule for short secrets: a safe minimum length, or refusal only where a secret cannot be protected, without weakening the hiding rule",
+            "no secret in a command-line argument, decided by the slot's rule and not the placeholder's name",
+            "host-key checking before anything sends a secret",
+        ]
+        XCTAssertEqual(requirements.count, 7)
         XCTAssertTrue(PlaceholderPolicy.approved.rules.isEmpty,
-                      "Do not approve a command until all three are done and reviewed: the word-by-word confirmation with the machines, filled-in text running only through ConfirmedRun, and that checked type carried to the code that sends the text. Then change this test on purpose.")
+                      "Do not approve a command until all of these are built, tested and reviewed: \(requirements.joined(separator: "; ")). Then change this test on purpose.")
     }
 
     func testConfirmationWordsAreSeparateHiddenAndEscaped() throws {
@@ -722,7 +732,7 @@ final class PlaceholderValuesTests: XCTestCase {
         XCTAssertEqual(typed?.label, "sudo rm -rf /Library/Caches/example")
         XCTAssertEqual(typed?.trust, .destructive)
         let picked = CommandSelection.commandToRun(custom: "   ", selected: safe)
-        XCTAssertEqual(picked, CommandToRun(script: "hostname", label: "Hostname", trust: .safe))
+        XCTAssertEqual(picked, CommandToRun(script: "hostname", label: "Hostname", trust: .safe, basis: .libraryAndText))
         XCTAssertNil(CommandSelection.commandToRun(custom: "", selected: nil))
         XCTAssertNil(CommandSelection.commandToRun(custom: "", selected: ManageCommand(label: "Empty", command: "  ", trustLevel: .safe)))
     }

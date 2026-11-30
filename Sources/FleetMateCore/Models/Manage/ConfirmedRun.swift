@@ -17,29 +17,49 @@ public struct ConfirmedRun: Sendable {
     public let label: String
     public let trust: CommandTrustLevel
     public let recordHistory: Bool
-    /// The machines as confirmed: id, name, saved address, user and port, saved once. This
+    /// The machines as confirmed: id, name, address from the last scan, user and port, kept once. This
     /// list is what FleetMate's `ssh` and `scp` calls are given; no later inventory or address
     /// lookup replaces it. It does not prove where ssh connects or which Mac answers.
     public let targets: [ConfirmedTarget]
+    /// Where the trust level comes from, shown with it.
+    public let ratingBasis: RatingBasis
 
-    public init(typed script: String, label: String, trust: CommandTrustLevel, recordHistory: Bool, targets: [ConfirmedTarget]) {
-        self.init(payload: .typed(script), label: label, trust: trust, recordHistory: recordHistory, targets: targets)
+    public enum RatingBasis: Sendable {
+        /// Rated from the command's text only (typed text and history entries).
+        case text
+        /// The stricter of the library's level and the text's.
+        case libraryAndText
+        /// Fixed by the app.
+        case fixed
+
+        public var note: String {
+            switch self {
+            case .text: "Rated from the command's text only; it has no stated rating."
+            case .libraryAndText: "Rated as the stricter of the library's level and the text's."
+            case .fixed: "Rated by the app."
+            }
+        }
     }
 
-    public init(filled command: PlaceholderCommand, label: String, trust: CommandTrustLevel, recordHistory: Bool, targets: [ConfirmedTarget]) {
-        self.init(payload: .filled(command), label: label, trust: trust, recordHistory: recordHistory, targets: targets)
+    public init(typed script: String, label: String, trust: CommandTrustLevel, recordHistory: Bool, targets: [ConfirmedTarget], basis: RatingBasis = .text) {
+        self.init(payload: .typed(script), label: label, trust: trust, recordHistory: recordHistory, targets: targets, basis: basis)
+    }
+
+    public init(filled command: PlaceholderCommand, label: String, trust: CommandTrustLevel, recordHistory: Bool, targets: [ConfirmedTarget], basis: RatingBasis = .text) {
+        self.init(payload: .filled(command), label: label, trust: trust, recordHistory: recordHistory, targets: targets, basis: basis)
     }
 
     public init(package path: String, name: String, label: String, trust: CommandTrustLevel, targets: [ConfirmedTarget]) {
-        self.init(payload: .package(path: path, name: name), label: label, trust: trust, recordHistory: true, targets: targets)
+        self.init(payload: .package(path: path, name: name), label: label, trust: trust, recordHistory: true, targets: targets, basis: .fixed)
     }
 
-    private init(payload: Payload, label: String, trust: CommandTrustLevel, recordHistory: Bool, targets: [ConfirmedTarget]) {
+    private init(payload: Payload, label: String, trust: CommandTrustLevel, recordHistory: Bool, targets: [ConfirmedTarget], basis: RatingBasis) {
         self.payload = payload
         self.label = label
         self.trust = trust
         self.recordHistory = recordHistory
         self.targets = targets
+        self.ratingBasis = basis
     }
 
     public var isFilled: Bool {
@@ -56,20 +76,41 @@ public struct ConfirmedRun: Sendable {
         }
     }
 
-    /// What the confirmation shows of the script: every line, escaped by the one display
-    /// function, so control, bidi and invisible characters cannot hide or reshape it.
+    /// What the confirmation shows. For typed and filled-in text: every line of the script, escaped by
+    /// the one display function. For a package: the real steps, which are not the same as the history
+    /// line.
     public var scriptDisplayLines: [String] {
-        script.split(separator: "\n", omittingEmptySubsequences: false).map { PlaceholderCommand.escaped(String($0)) }
+        switch payload {
+        case .package(let path, let name):
+            return [
+                "1  Copy the file \"" + PlaceholderCommand.escaped(path) + "\" to each machine with scp. The file is read again for each machine.",
+                "2  On each machine, run sudo /usr/sbin/installer -pkg on the copy (named \"" + PlaceholderCommand.escaped(name)
+                    + "\", in a temporary folder chosen when it runs) with -target /.",
+                "The contents are not checked after copying, and nothing here shows a size or a checksum.",
+            ]
+        case .typed, .filled:
+            return ConfirmationDisplay.lines(script)
+        }
+    }
+
+    /// The heading for the text above.
+    public var scriptHeading: String {
+        switch payload {
+        case .package: return "What will happen, step by step"
+        case .typed, .filled:
+            let count = ConfirmationDisplay.lines(script).count
+            return "The script: \(count) line\(count == 1 ? "" : "s"), \(script.unicodeScalars.count) characters, shown with escapes"
+        }
     }
 
     /// The label as shown. It is a name, never a description of what runs.
-    public var labelDisplay: String { PlaceholderCommand.escaped(label) }
+    public var labelDisplay: String { ConfirmationDisplay.line(label) }
 
     public var targetNames: [String] { targets.map(\.name) }
 
     /// Shown with every confirmation that connects over ssh. The address is FleetMate's saved
     /// address; it is not proof of which Mac answers.
-    public static let connectionNotice = "Addresses shown are FleetMate's saved addresses. This Mac's ssh settings can change where it connects, and FleetMate does not check which Mac answers."
+    public static let connectionNotice = "Addresses come from the last scan. This Mac's ssh settings can change where FleetMate connects, and FleetMate does not check which Mac answers."
 
     /// The program and each argument on its own, with values that are not public hidden,
     /// for filled-in templates; nil for typed commands.
@@ -80,7 +121,7 @@ public struct ConfirmedRun: Sendable {
 
     /// The same confirmed command for a different set of machines.
     public func retargeted(to targets: [ConfirmedTarget]) -> ConfirmedRun {
-        ConfirmedRun(payload: payload, label: label, trust: trust, recordHistory: recordHistory, targets: targets)
+        ConfirmedRun(payload: payload, label: label, trust: trust, recordHistory: recordHistory, targets: targets, basis: ratingBasis)
     }
 
     /// Whether this can start now, checked immediately before it runs. The list that passes
@@ -106,7 +147,7 @@ public enum RunAttempt: Equatable, Sendable {
         switch self {
         case .ready: nil
         case .alreadyRunning: "A command is already running. Nothing was started."
-        case .machinesChanged: "The selected machines or their saved addresses changed. Check them, then run again."
+        case .machinesChanged: "The selected machines or their addresses from the last scan changed. Check them, then run again."
         case .refused(let reason): reason
         }
     }

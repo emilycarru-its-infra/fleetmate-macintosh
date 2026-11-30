@@ -183,9 +183,7 @@ class DevOpsSsoLoginViewModel: NSObject, ObservableObject {
     // MARK: - Entra Auto-Login JavaScript (same pattern as TDX)
 
     private static func entraAutoLoginScript(upn: String) -> String {
-        let escaped = upn
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
+        let literal = Quoting.javaScriptString(upn)
         return """
         (function() {
             var filled = false;
@@ -195,11 +193,11 @@ class DevOpsSsoLoginViewModel: NSObject, ObservableObject {
                 if (!input) input = document.querySelector('input[type="email"]');
                 if (!input) return;
                 var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                nativeSetter.call(input, '\(escaped)');
+                nativeSetter.call(input, \(literal));
                 input.dispatchEvent(new Event('input', { bubbles: true }));
                 input.dispatchEvent(new Event('change', { bubbles: true }));
                 filled = true;
-                console.log('[FleetMate] Auto-filled username: \(escaped)');
+                console.log('[FleetMate] Auto-filled username: ' + \(literal));
                 setTimeout(function() {
                     var nextBtn = document.querySelector('input[type="submit"]');
                     if (!nextBtn) nextBtn = document.querySelector('button[type="submit"]');

@@ -206,7 +206,7 @@ public actor AzureDevOpsTaskProvider: TaskProvider {
     
     /// Escape a value for safe inclusion in a WIQL single-quoted string literal.
     private func escapeWiql(_ value: String) -> String {
-        value.replacingOccurrences(of: "'", with: "''")
+        Quoting.doublingApostrophes(value)
     }
 }
 

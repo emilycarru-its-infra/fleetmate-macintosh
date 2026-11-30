@@ -106,6 +106,13 @@ public final class InventoryApi: @unchecked Sendable {
         public let contentType: String?
     }
 
+    /// A path under the API root: not rooted, not a URL, no `.` or `..` segment.
+    static func isRelativeApiPath(_ path: String) -> Bool {
+        let plain = Quoting.strippingMarks(path)
+        return !Quoting.hasPrefix(plain, "/") && !Quoting.contains(plain, "://")
+            && !Quoting.segments(plain, separatedBy: "/").contains(where: { $0 == ".." || $0 == "." })
+    }
+
     /// Send one request. `path` is relative to the API root and may carry a
     /// query string. A non-2xx answer throws; so does Snipe-IT's 200 answer
     /// whose body says `"status": "error"`, which is how it reports refusals.
@@ -113,7 +120,7 @@ public final class InventoryApi: @unchecked Sendable {
         _ method: String, path: String, query: [URLQueryItem] = [],
         body: Data? = nil, contentType: String = "application/json"
     ) async throws -> Response {
-        guard !path.hasPrefix("/"), !path.contains("://"), !path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else {
+        guard Self.isRelativeApiPath(path) else {
             throw InventoryApiError.invalidPath(path)
         }
         guard var components = URLComponents(string: "\(root)/\(path)") else {
@@ -175,7 +182,7 @@ public final class InventoryApi: @unchecked Sendable {
                 body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
             }
             if let notes { field("notes", notes) }
-            let safeName = name.replacingOccurrences(of: "\"", with: "")
+            let safeName = Quoting.removing(["\""], from: name)
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file[]\"; filename=\"\(safeName)\"\r\nContent-Type: \(mediaType)\r\n\r\n".utf8))
             body.append(bytes)
             body.append(Data("\r\n--\(boundary)--\r\n".utf8))

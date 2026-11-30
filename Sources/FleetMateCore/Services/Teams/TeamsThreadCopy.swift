@@ -32,11 +32,18 @@ public enum TeamsThreadCopy {
     }
 
     private static func escape(_ text: String) -> String {
-        var result = text.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
-        for symbol in ["\\", "`", "*", "_", "[", "]", "#", "|", "~"] {
-            result = result.replacingOccurrences(of: symbol, with: "\\" + symbol)
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "&": out.append(contentsOf: "&amp;".unicodeScalars)
+            case "<": out.append(contentsOf: "&lt;".unicodeScalars)
+            case ">": out.append(contentsOf: "&gt;".unicodeScalars)
+            case "\\", "`", "*", "_", "[", "]", "#", "|", "~":
+                out.append("\\")
+                out.append(scalar)
+            default: out.append(scalar)
+            }
         }
-        return result
+        return String(out)
     }
 }

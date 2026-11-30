@@ -132,6 +132,6 @@ public enum DirectoryAuditQuery {
     /// An unescaped apostrophe terminates the OData string literal, and the
     /// resulting filter is either rejected or silently matches nothing.
     private static func escape(_ value: String) -> String {
-        value.replacingOccurrences(of: "'", with: "''")
+        Quoting.doublingApostrophes(value)
     }
 }

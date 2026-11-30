@@ -262,8 +262,13 @@ struct FleetMateCommands: Commands {
         // moving between them, and the selected one's own menu. Back and
         // Forward, ⌘1–⌘9 and text size stay with the app's own commands above.
         if !AppEdition.current.isTicketsOnly {
+            // Agents mode on ⇧⌘A is bound here, once: the switcher's Agents segment
+            // carries no shortcut of its own.
             AgentLaneCommands(store: lanes, menuTitle: "Agent", labels: AgentTerminalStore.labels,
-                              numberShortcuts: false, fontCommands: false, historyCommands: false) {
+                              numberShortcuts: false, fontCommands: false, historyCommands: false,
+                              agentsMode: AgentsModeSwitch(isOn: { appState.terminals.isShowing }, store: lanes) {
+                                  appState.terminals.toggle(defaultLaunch: appState.agentDefaultLaunch)
+                              }) {
                 lanes.showDock()
             }
         }

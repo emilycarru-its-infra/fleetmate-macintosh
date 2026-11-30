@@ -113,13 +113,11 @@ public struct RemoteSessionLauncher: Sendable {
     // MARK: - Quoting
 
     static func shellSingleQuoted(_ value: String) -> String {
-        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
+        Quoting.shellSingleQuoted(value)
     }
 
     static func appleScriptEscaped(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
+        Quoting.appleScriptContents(value)
     }
 }
 

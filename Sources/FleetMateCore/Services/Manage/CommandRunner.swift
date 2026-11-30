@@ -97,7 +97,7 @@ public struct CommandRunner: Sendable {
     }
 
     static func shellSingleQuoted(_ value: String) -> String {
-        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
+        Quoting.shellSingleQuoted(value)
     }
 }
 

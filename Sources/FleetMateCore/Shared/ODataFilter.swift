@@ -13,7 +13,7 @@ import Foundation
 public enum ODataFilter {
     /// A value as an OData string literal, quotes included.
     public static func literal(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
+        "'" + Quoting.doublingApostrophes(value) + "'"
     }
 
     /// `field eq 'value'`, with the value escaped.

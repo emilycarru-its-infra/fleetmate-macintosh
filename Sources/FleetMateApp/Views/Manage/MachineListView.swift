@@ -174,7 +174,8 @@ struct MachineListView: View {
 
                 ForEach(ManageQuickAction.allCases) { action in
                     Button(role: .destructive) {
-                        pendingRun = PendingRun(confirmed: ConfirmedRun(typed: action.script, label: action.title, trust: .destructive, recordHistory: true, targets: manage.currentSnapshot().targets, basis: .fixed), reconfirm: false)
+                        let snapshot = manage.currentSnapshot()
+                        pendingRun = PendingRun(confirmed: ConfirmedRun(typed: action.script, label: action.title, trust: .destructive, recordHistory: true, targets: snapshot.targets, basis: .fixed).listing(unresolved: snapshot.unresolved, offline: snapshot.offline), reconfirm: false)
                     } label: {
                         Label("\(action.title)…", systemImage: action.icon)
                     }
@@ -207,7 +208,8 @@ struct MachineListView: View {
         panel.title = "Choose a package to install"
         panel.prompt = "Choose"
         if panel.runModal() == .OK, let url = panel.url {
-            pendingRun = PendingRun(confirmed: ConfirmedRun(package: url.path, name: url.lastPathComponent, label: "Install \(url.lastPathComponent)", trust: .destructive, targets: manage.currentSnapshot().targets), reconfirm: false)
+            let snapshot = manage.currentSnapshot()
+            pendingRun = PendingRun(confirmed: ConfirmedRun(package: url.path, name: url.lastPathComponent, label: "Install \(url.lastPathComponent)", trust: .destructive, targets: snapshot.targets).listing(unresolved: snapshot.unresolved, offline: snapshot.offline), reconfirm: false)
         }
     }
 }

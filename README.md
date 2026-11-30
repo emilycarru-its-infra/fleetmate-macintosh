@@ -291,7 +291,7 @@ Scan a room and see who is online, with the address each machine was found at:
 fleetmate manage scan "Foundation Studio"
 ```
 
-Run a library command by its label, or a literal script, on every online machine in a room. Caution and destructive commands ask first, showing the exact script, user, port and where each address came from, unless `--yes` is given. The question needs a terminal: a pipe, a file or closed input is never an answer, so `yes | fleetmate manage run ...` is refused and `--yes` is the only way to skip it; output streams per machine:
+Run a library command by its label, or a literal script, on every online machine in a room. Caution and destructive commands ask first, showing the exact script, user, port and where each address came from, unless `--yes` is given. The question is written to the terminal in full before any answer is read, and anything typed or pasted before it appeared is discarded. If that cannot be done, nothing runs. The question needs a terminal: a pipe, a file or closed input is never an answer, so `yes | fleetmate manage run ...` is refused and `--yes` is the only way to skip it; output streams per machine:
 
 ```bash
 fleetmate manage run "Foundation Studio" "Uptime"

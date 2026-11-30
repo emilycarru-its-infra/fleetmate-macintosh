@@ -40,18 +40,19 @@ final class CommandLibraryTests: XCTestCase {
         XCTAssertEqual(cmd.trustLevel, .destructive)
     }
 
-    func testSerializeRoundTripsAndStatesEveryTrust() throws {
+    func testSerializeRoundTripsAndWritesOnlyTheTrustSomeoneSet() throws {
         let categories = try CommandLibrary.parse(Self.sample)
         let yaml = try CommandLibrary.serialize(categories)
         XCTAssertTrue(yaml.hasPrefix("categories:"), yaml)
-        XCTAssertTrue(yaml.contains("trust: destructive"), "inferred trust is written out")
+        XCTAssertFalse(categories[0].commands[2].trustWasStated)
+        XCTAssertEqual(yaml.components(separatedBy: "trust:").count - 1, categories.flatMap(\.commands).filter(\.trustWasStated).count, "only ratings someone set are written")
         let again = try CommandLibrary.parse(yaml)
         XCTAssertEqual(again.map(\.name), categories.map(\.name))
         for (a, b) in zip(again.flatMap(\.commands), categories.flatMap(\.commands)) {
             XCTAssertEqual(a.label, b.label)
             XCTAssertEqual(a.command, b.command)
             XCTAssertEqual(a.trustLevel, b.trustLevel)
-            XCTAssertTrue(a.trustWasStated)
+            XCTAssertEqual(a.trustWasStated, b.trustWasStated, "a guess stays a guess")
         }
         // Keys keep their authoring order, so diffs of the operator's file stay readable.
         let nameIndex = try XCTUnwrap(yaml.range(of: "name:")).lowerBound

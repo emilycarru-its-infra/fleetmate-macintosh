@@ -26,7 +26,7 @@ public enum CommandTrustLevel: String, CaseIterable, Hashable, Sendable, Codable
     public var warningMessage: String {
         switch self {
         case .safe:
-            "This command is marked safe."
+            "This command is rated safe."
         case .caution:
             "This command may change machine state or affect logged-in users. Test on a small target set first."
         case .destructive:
@@ -145,6 +145,44 @@ public struct ManageCommand: Identifiable, Hashable, Sendable, Codable {
     public var effectiveTrust: CommandTrustLevel {
         guard trustWasStated else { return CommandTrustLevel.stricter(inferredTrust, .caution) }
         return CommandTrustLevel.stricter(trustLevel, inferredTrust)
+    }
+}
+
+extension ManageCommand {
+    /// The level to store when a command is saved from the editor: nil leaves the command unrated.
+    ///
+    /// `current` is the entry as it is now (nil for a new command), `picked` is what the picker shows and
+    /// `touched` is whether the person used the picker. The rules:
+    /// - A level the person picked is kept, but never below what the new text reads as.
+    /// - An unrated command stays unrated while the picker is untouched, so a guess is never written out
+    ///   as a rating someone set. A guessed "safe" can only ever stay unrated.
+    /// - The saved command is never less strict than the picker showed. If the text was changed to
+    ///   something that reads as less strict than the level on screen, that stricter level is stored
+    ///   as the rating, so a text edit cannot lower what the person saw. The sheet describes it as
+    ///   the library entry's level, never as one the person chose.
+    /// - A command that gained a stated level while the editor was open keeps the stricter of the two.
+    public static func levelToStore(current: ManageCommand?, picked: CommandTrustLevel, touched: Bool, text: String) -> CommandTrustLevel? {
+        let inferred = CommandTrustLevel.inferred(from: text)
+        guard let current else { return CommandTrustLevel.stricter(picked, inferred) }
+        if touched { return CommandTrustLevel.stricter(picked, inferred) }
+        let shown = CommandTrustLevel.stricter(picked, current.trustLevel)
+        if current.trustWasStated { return CommandTrustLevel.stricter(shown, inferred) }
+        return inferred.rank >= shown.rank ? nil : shown
+    }
+}
+
+/// The rating of a command run again from the history. A history line keeps no rating, so this is
+/// never less than caution, never less than the text reads as, and never less than any library
+/// entry with the same text. An entry that was deleted or edited since cannot be looked up.
+public enum HistoryRerun {
+    public static func trust(for command: String, library: [CommandCategory]) -> CommandTrustLevel {
+        var level = CommandTrustLevel.stricter(.caution, CommandTrustLevel.inferred(from: command))
+        for category in library {
+            for entry in category.commands where entry.command == command {
+                level = CommandTrustLevel.stricter(level, entry.effectiveTrust)
+            }
+        }
+        return level
     }
 }
 

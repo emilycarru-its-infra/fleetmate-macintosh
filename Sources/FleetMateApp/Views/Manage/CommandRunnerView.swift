@@ -105,7 +105,7 @@ struct CommandToolbar: View {
             .disabled(manage.selectedCategory == nil)
 
             if let command = manage.selectedCommand {
-                TrustBadge(level: command.effectiveTrust)
+                TrustBadge(level: command.effectiveTrust, stated: command.trustWasStated)
                 Text(command.command)
                     .appFont(.footnote, design: .monospaced)
                     .foregroundStyle(.secondary)
@@ -207,8 +207,8 @@ struct CommandToolbar: View {
         let now = manage.currentSnapshot()
         let confirmed: ConfirmedRun
         switch payload {
-        case .typed(let script): confirmed = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: recordHistory, targets: now.targets, basis: basis)
-        case .filled(let command): confirmed = ConfirmedRun(filled: command, label: label, trust: trust, recordHistory: recordHistory, targets: now.targets, basis: basis)
+        case .typed(let script): confirmed = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: recordHistory, targets: now.targets, basis: basis).listing(unresolved: now.unresolved, offline: now.offline)
+        case .filled(let command): confirmed = ConfirmedRun(filled: command, label: label, trust: trust, recordHistory: recordHistory, targets: now.targets, basis: basis).listing(unresolved: now.unresolved, offline: now.offline)
         case .package: return
         }
         let decision = RunDecision.decide(trust: trust, filled: confirmed.isFilled, seen: seenTargets, current: now)
@@ -229,10 +229,18 @@ struct CommandToolbar: View {
 
 struct TrustBadge: View {
     let level: CommandTrustLevel
+    /// False when nobody set a rating on the library entry; the level shown is then at least caution.
+    var stated: Bool = true
+
+    private var detail: String {
+        stated ? level.warningMessage : "No rating was set on this entry, so it is treated as at least caution. \(level.warningMessage)"
+    }
 
     var body: some View {
-        StatusCapsule(text: level.label, systemImage: icon, tint: tint)
-            .help(level.warningMessage)
+        StatusCapsule(text: stated ? level.label : "\(level.label), unrated", systemImage: icon, tint: tint)
+            .help(detail)
+            .accessibilityLabel(stated ? "Rated \(level.label)" : "Not rated, treated as \(level.label)")
+            .accessibilityHint(detail)
     }
 
     private var icon: String {
@@ -291,7 +299,7 @@ struct RunConfirmationSheet: View {
         case .ready:
             dismiss()
         case .machinesChanged:
-            confirmed = confirmed.retargeted(to: manage.currentSnapshot().targets)
+            confirmed = confirmed.retargeted(to: manage.currentSnapshot())
             reconfirm = true
             notice = nil
             armed = false
@@ -407,6 +415,8 @@ struct CommandEditorSheet: View {
     @State private var label = ""
     @State private var commandText = ""
     @State private var trustLevel: CommandTrustLevel = .safe
+    /// Whether the person used the picker, as opposed to the value it was filled in with.
+    @State private var trustTouched = false
     @State private var selectedCategoryID: UUID?
     @State private var newCategoryName = ""
     @State private var isCreatingCategory = false
@@ -474,12 +484,18 @@ struct CommandEditorSheet: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Trust level").appFont(.caption).foregroundStyle(.secondary)
-                Picker("Trust level", selection: $trustLevel) {
+                Picker("Trust level", selection: Binding(get: { trustLevel }, set: { trustLevel = $0; trustTouched = true })) {
                     ForEach(CommandTrustLevel.allCases, id: \.self) { level in
                         Text(level.label).tag(level)
                     }
                 }
                 .pickerStyle(.segmented)
+                if trustLevel.rank > inferred.rank && !trustTouched, case .edit(_, let command) = mode, !command.trustWasStated {
+                    Text("The text now reads as \(inferred.label.lowercased()), but this entry will keep the \(trustLevel.label.lowercased()) level it showed. It is stored as the entry's level, not as one you chose.")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if trustLevel.rank < inferred.rank {
                     Label("The command reads as \(inferred.label.lowercased()); it will be confirmed at that level.", systemImage: "exclamationmark.triangle")
                         .appFont(.caption)
@@ -530,8 +546,6 @@ struct CommandEditorSheet: View {
     private func save() {
         let trimmedLabel = label.trimmingCharacters(in: .whitespaces)
         let trimmedCommand = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Never store a level weaker than the command reads as.
-        let level = trustLevel.rank < inferred.rank ? inferred : trustLevel
         switch mode {
         case .add:
             let categoryID: UUID
@@ -543,9 +557,9 @@ struct CommandEditorSheet: View {
                 guard let id = selectedCategoryID else { return }
                 categoryID = id
             }
-            manage.addCommand(toCategoryID: categoryID, label: trimmedLabel, command: trimmedCommand, trustLevel: level)
+            manage.addCommand(toCategoryID: categoryID, label: trimmedLabel, command: trimmedCommand, picked: trustLevel)
         case .edit(let categoryID, let command):
-            manage.editCommand(id: command.id, inCategoryID: categoryID, label: trimmedLabel, command: trimmedCommand, trustLevel: level)
+            manage.editCommand(id: command.id, inCategoryID: categoryID, label: trimmedLabel, command: trimmedCommand, picked: trustLevel, touched: trustTouched)
         }
     }
 }
@@ -627,8 +641,12 @@ struct CommandHistoryPopover: View {
             return
         }
         rerunNotice = nil
-        onRerun(ConfirmedRun(typed: entry.command, label: entry.label, trust: CommandTrustLevel.inferred(from: entry.command),
-                             recordHistory: true, targets: manage.currentSnapshot().targets))
+        // A history line keeps no rating, so it is rated here as at least caution, and no less than the
+        // text or any library entry with the same text.
+        let snapshot = manage.currentSnapshot()
+        onRerun(ConfirmedRun(typed: entry.command, label: entry.label, trust: HistoryRerun.trust(for: entry.command, library: manage.commandCategories),
+                             recordHistory: true, targets: snapshot.targets, basis: .history)
+            .listing(unresolved: snapshot.unresolved, offline: snapshot.offline))
     }
 
     private func load(_ entry: CommandHistoryEntry) {

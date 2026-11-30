@@ -36,12 +36,10 @@ struct ConfirmationSheetContent: View {
 
     @FocusState private var cancelFocused: Bool
 
-    private var runIsDefault: Bool { ConfirmationDisplay.returnRuns(trust: confirmed.trust) }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(confirmed.trust.warningTitle).appFont(.headline)
-            Text(confirmed.trust.warningMessage).appFont(.callout).foregroundStyle(.secondary)
+            Text(confirmed.title).appFont(.headline).accessibilityAddTraits(.isHeader)
+            Text(confirmed.explanation).appFont(.callout).foregroundStyle(.secondary)
             Text(confirmed.ratingBasis.note).appFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("Label: \(confirmed.labelDisplay)").appFont(.caption).foregroundStyle(.secondary).lineLimit(3)
                 .accessibilityLabel("Label: \(ConfirmationDisplay.spoken(confirmed.labelDisplay))")
@@ -103,6 +101,15 @@ struct ConfirmationSheetContent: View {
             .frame(minHeight: 60, maxHeight: 160)
             .scrollIndicators(.visible)
 
+            if !confirmed.unresolved.isEmpty {
+                Label("No address from the last scan for \(confirmed.unresolved.map { ConfirmationDisplay.line($0) }.joined(separator: ", ")). The run cannot start until that is fixed or those machines are deselected.", systemImage: "xmark.octagon")
+                    .appFont(.callout).foregroundStyle(ConfirmationColor.failure).fixedSize(horizontal: false, vertical: true)
+            }
+            if !confirmed.offline.isEmpty {
+                Text("Selected but not online, so left out: \(confirmed.offline.map { ConfirmationDisplay.line($0) }.joined(separator: ", ")).")
+                    .appFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+
             Label(ConfirmedRun.connectionNotice, systemImage: "exclamationmark.triangle")
                 .appFont(.callout)
                 .foregroundStyle(ConfirmationColor.warning)
@@ -110,22 +117,19 @@ struct ConfirmationSheetContent: View {
                 .accessibilityLabel("Warning: \(ConfirmedRun.connectionNotice)")
 
             HStack {
-                if runIsDefault {
-                    Button("Cancel") { onCancel() }
-                } else {
-                    // Anything not rated safe: Return and Space press Cancel; Run has to be chosen.
-                    Button("Cancel") { onCancel() }.keyboardShortcut(.defaultAction).focused($cancelFocused)
-                }
+                // Cancel is the default for every command. Return and Space press Cancel, so a key held
+                // down or repeating when the sheet opens cancels. Run has no keyboard shortcut.
+                Button("Cancel") { onCancel() }.keyboardShortcut(.defaultAction).focused($cancelFocused)
                 Spacer()
-                let run = Button("Run on \(confirmed.targets.count)", role: confirmed.trust == .destructive ? .destructive : nil) { onRun() }
+                Button("Run on \(confirmed.targets.count)", role: confirmed.trust == .destructive ? .destructive : nil) { onRun() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(confirmed.targets.isEmpty || !armed)
-                if runIsDefault { run.keyboardShortcut(.defaultAction) } else { run }
+                    .disabled(confirmed.targets.isEmpty || !confirmed.unresolved.isEmpty || !armed)
+                    .accessibilityHint(confirmed.title)
             }
         }
         .padding(20)
         .frame(width: 560)
-        .onAppear { if !runIsDefault { cancelFocused = true } }
+        .onAppear { cancelFocused = true }
     }
 
 }

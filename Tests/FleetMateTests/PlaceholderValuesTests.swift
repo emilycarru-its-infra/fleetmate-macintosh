@@ -577,8 +577,9 @@ final class PlaceholderValuesTests: XCTestCase {
             "a rule for short secrets: a safe minimum length, or refusal only where a secret cannot be protected, without weakening the hiding rule",
             "no secret in a command-line argument, decided by the slot's rule and not the placeholder's name",
             "host-key checking before anything sends a secret",
+            "a type for a filled-in command's text that cannot be printed, logged or put in an error, replacing the plain strings ConfirmedRun.script and PlaceholderCommand.commandLine",
         ]
-        XCTAssertEqual(requirements.count, 7)
+        XCTAssertEqual(requirements.count, 8)
         XCTAssertTrue(PlaceholderPolicy.approved.rules.isEmpty,
                       "Do not approve a command until all of these are built, tested and reviewed: \(requirements.joined(separator: "; ")). Then change this test on purpose.")
     }

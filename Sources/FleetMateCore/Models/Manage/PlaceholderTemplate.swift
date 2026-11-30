@@ -38,7 +38,7 @@ public struct PlaceholderTemplate: Identifiable, Hashable, Sendable {
     /// so it is not sent as written.
     public static func unfilledMessage(for command: String) -> String? {
         guard let template = detect(label: "", command: command) else { return nil }
-        return "This command has placeholders (\(template.placeholders.joined(separator: ", "))) that nothing fills in here. Run it from the Manage tab."
+        return "Nothing ran. This text contains \(template.placeholders.joined(separator: ", ")), which FleetMate reads as a placeholder for a value. Text with a placeholder in it cannot run as written, and FleetMate cannot tell a placeholder from literal text that looks like one."
     }
 
     /// A guess from the name alone. It is never the only protection: a value is masked
@@ -120,7 +120,7 @@ public struct PlaceholderTemplate: Identifiable, Hashable, Sendable {
             if case .hidden = decide(index, occurrence.token) { throw PlaceholderRefusal.valueOverlapsHidden(occurrence.token) }
         }
         let display = plan.displayWords(decide)
-        return PlaceholderCommand(commandLine: rendered.line, words: rendered.words, displayWords: display)
+        return PlaceholderCommand(commandLine: rendered.line, words: rendered.words, displayWords: display, carriesHiddenValue: !masked.isEmpty)
     }
 
     /// The command for display, with sensitive values hidden everywhere they appear.

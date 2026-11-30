@@ -81,9 +81,10 @@ public enum CommandLibrary {
 
     // MARK: - Write
 
-    /// Emit the library in the shared shape. Every command states its trust,
-    /// so a library that passed through the app never has an inferred level
-    /// the next reader has to guess at.
+    /// Emit the library in the shared shape. A command writes `trust:` only when a person or the
+    /// file set it. A command with no level stays without one, so a guess from its text is never
+    /// saved as if someone had chosen it. A file that an earlier version wrote, with a guessed
+    /// level written out as a stated one, cannot be told apart from a chosen one and is read as stated.
     public static func serialize(_ categories: [CommandCategory]) throws -> String {
         // Emitted through the Node API so keys keep their order (name before
         // commands, label before command before trust) instead of being sorted.
@@ -99,8 +100,7 @@ public enum CommandLibrary {
                         mapping([
                             ("label", scalar(cmd.label)),
                             ("command", scalar(cmd.command)),
-                            ("trust", scalar(cmd.trustLevel.rawValue)),
-                        ])
+                        ] + (cmd.trustWasStated ? [("trust", scalar(cmd.trustLevel.rawValue))] : []))
                     })),
                 ])
             })),

@@ -50,10 +50,10 @@ public enum ConfirmationDisplay {
             .replacingOccurrences(of: "\u{27E9}", with: " ")
     }
 
-    /// Whether Return runs the command. Only a command rated safe runs on Return; anything
-    /// else, including an unrecognised rating (which counts as caution), makes Cancel the
-    /// default and the person must choose Run.
-    public static func returnRuns(trust: CommandTrustLevel) -> Bool { trust == .safe }
+    /// Return never runs anything in the confirmation sheet. Cancel is the default button for every
+    /// command, whatever its rating, and Run has to be clicked or reached and pressed on purpose.
+    /// A key held down or repeating when the sheet opens therefore cancels and cannot run.
+    public static let returnRunsAnything = false
 
     /// How long a sheet ignores Run after it appears, so a key already held down cannot run anything.
     public static let armDelay: TimeInterval = 0.6
@@ -89,7 +89,8 @@ public enum ConfirmationDisplay {
     }
 }
 
-/// Asking a person in the terminal. A pipe, a closed input or a file is never an answer.
+/// Asking a person in the terminal. A pipe, a closed input or a file is never an answer, and
+/// neither is anything typed or pasted before the question was on screen.
 public enum CliConfirmation {
     public enum Outcome: Equatable {
         case proceed
@@ -97,27 +98,69 @@ public enum CliConfirmation {
     }
 
     public static let needsTerminal = "A confirmation is needed but the input is not a terminal. Run it in a terminal, or pass --yes to skip the prompt on purpose."
+    public static let questionNotVisible = "A confirmation is needed but the question cannot be shown on a terminal. Nothing was run."
+    public static let cannotClearInput = "Input that was waiting could not be cleared, so the answer cannot be trusted. Nothing was run."
+    public static let question = "Type yes to continue: "
 
-    /// Whether to run. A command rated safe, or `yes`, does not ask. Anything else asks on
-    /// `inputFD`, which must be a terminal; the answer must be the word yes.
-    public static func decide(trust: CommandTrustLevel, yes: Bool, inputFD: Int32 = STDIN_FILENO, prompt: () -> Void) -> Outcome {
-        if trust == .safe || yes { return .proceed }
-        guard isatty(inputFD) == 1 else { return .refused(needsTerminal) }
-        prompt()
-        guard let answer = readLine(from: inputFD) else { return .refused("No answer was given. Cancelled.") }
+    /// Everything the prompt touches, so a test can stand in for the terminal calls and record their order.
+    public struct Terminal {
+        public var isTerminal: (Int32) -> Bool
+        public var clearWaitingInput: (Int32) -> Bool
+        public var write: (Int32, [UInt8]) -> Bool
+        public var readLine: (Int32) -> String?
+
+        public static let system = Terminal(
+            isTerminal: { isatty($0) == 1 },
+            clearWaitingInput: { tcflush($0, TCIFLUSH) == 0 },
+            write: { CliConfirmation.writeAll($0, $1) },
+            readLine: { CliConfirmation.readLine(from: $0) }
+        )
+    }
+
+    /// Whether to run. A command that needs no question, or `yes`, does not ask, and nothing is cleared
+    /// or written then. Otherwise both ends must be terminals; input that was waiting on this terminal
+    /// is thrown away (a shared terminal's queued keystrokes go with it), `preface` and the question are
+    /// written in full in one write, and only then is one complete line read. A failure at any step
+    /// refuses. A write that succeeds does not show that anyone read it.
+    public static func decide(needsQuestion: Bool, yes: Bool, inputFD: Int32 = STDIN_FILENO, outputFD: Int32 = STDERR_FILENO,
+                              preface: String = "", terminal: Terminal = .system) -> Outcome {
+        if !needsQuestion || yes { return .proceed }
+        guard terminal.isTerminal(inputFD) else { return .refused(needsTerminal) }
+        guard terminal.isTerminal(outputFD) else { return .refused(questionNotVisible) }
+        guard terminal.clearWaitingInput(inputFD) else { return .refused(cannotClearInput) }
+        // The text the person has to read and the question go out in one write, so nothing else can
+        // land between them, and if it cannot be written in full nothing is read or run.
+        guard terminal.write(outputFD, Array((preface + question).utf8)) else { return .refused(questionNotVisible) }
+        guard let answer = terminal.readLine(inputFD) else { return .refused("No answer was given. Cancelled.") }
         return answer.trimmingCharacters(in: .whitespaces).lowercased() == "yes" ? .proceed : .refused("Cancelled.")
     }
 
-    /// One line from a descriptor, up to a line feed; nil at end of input or on an error.
-    static func readLine(from fd: Int32) -> String? {
+    /// Write all of `bytes` straight to the descriptor, with no buffering; false if any part fails.
+    public static func writeAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
+        var offset = 0
+        while offset < bytes.count {
+            let written = bytes[offset...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+            if written < 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            if written == 0 { return false }
+            offset += written
+        }
+        return true
+    }
+
+    /// One line from a descriptor: bytes up to a line feed. Nil at end of input before a line feed
+    /// (a partial line is not an answer), on an interrupted or failed read, or on a line too long to be one.
+    public static func readLine(from fd: Int32) -> String? {
         var bytes: [UInt8] = []
         var byte: UInt8 = 0
-        while true {
+        while bytes.count < 4096 {
             let count = read(fd, &byte, 1)
-            if count < 0 { return nil }
-            if count == 0 { return bytes.isEmpty ? nil : String(decoding: bytes, as: UTF8.self) }
+            if count <= 0 { return nil }
             if byte == 10 { return String(decoding: bytes, as: UTF8.self) }
-            bytes.append(byte)
+            if byte != 13 { bytes.append(byte) }
         }
+        return nil
     }
 }

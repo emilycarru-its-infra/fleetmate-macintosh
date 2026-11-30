@@ -45,10 +45,13 @@ public struct TargetSnapshot: Sendable, Equatable {
     public let targets: [ConfirmedTarget]
     /// Selected online machines that have no address.
     public let unresolved: [String]
+    /// Selected machines that are not online; a run leaves them out, and the confirmation says so.
+    public let offline: [String]
 
-    public init(targets: [ConfirmedTarget], unresolved: [String]) {
+    public init(targets: [ConfirmedTarget], unresolved: [String], offline: [String] = []) {
         self.targets = targets.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         self.unresolved = unresolved
+        self.offline = offline
     }
 
     /// Why this list cannot be run, or nil. An unknown address refuses the whole run, and so

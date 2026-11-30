@@ -82,14 +82,22 @@ final class ConfirmationDisplayTests: XCTestCase {
 
     // MARK: - Return, Escape and a held key
 
-    func testOnlySafeCommandsRunOnReturn() {
-        XCTAssertTrue(ConfirmationDisplay.returnRuns(trust: .safe))
-        XCTAssertFalse(ConfirmationDisplay.returnRuns(trust: .caution))
-        XCTAssertFalse(ConfirmationDisplay.returnRuns(trust: .destructive))
-        let unrated = ManageCommand(label: "x", command: "hostname")
-        XCTAssertEqual(unrated.effectiveTrust, .caution)
-        XCTAssertFalse(ConfirmationDisplay.returnRuns(trust: unrated.effectiveTrust), "an unrated command makes Cancel the default")
-        XCTAssertGreaterThan(ConfirmationDisplay.armDelay, 0.3, "a held key cannot press Run when the sheet opens")
+    func testReturnNeverRunsAnythingAndTheSheetSourceHasNoRunShortcut() throws {
+        XCTAssertFalse(ConfirmationDisplay.returnRunsAnything)
+        XCTAssertGreaterThan(ConfirmationDisplay.armDelay, 0.3)
+        // The key handling is SwiftUI and cannot run here, so this reads the view's source: Cancel holds the
+        // default action, and the Run button has no keyboard shortcut of any kind.
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/FleetMateApp/Views/Manage/ConfirmationSheetContent.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let code = source.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+        XCTAssertEqual(code.components(separatedBy: "keyboardShortcut").count - 1, 1, "exactly one keyboard shortcut in the sheet")
+        XCTAssertTrue(code.contains("Button(\"Cancel\") { onCancel() }.keyboardShortcut(.defaultAction)"), "Cancel is the default button")
+        XCTAssertFalse(code.contains("keyboardShortcut(.return"), "no Return shortcut")
+        let runButton = try XCTUnwrap(code.range(of: "Button(\"Run on"))
+        let afterRun = String(code[runButton.lowerBound...].prefix(500))
+        XCTAssertFalse(afterRun.contains("keyboardShortcut"), "Run has no shortcut")
+        XCTAssertTrue(code.contains("cancelFocused = true"), "focus starts on Cancel")
     }
 
     // MARK: - Colours
@@ -110,61 +118,255 @@ final class ConfirmationDisplayTests: XCTestCase {
 
     // MARK: - The terminal prompt
 
-    private func pty() -> (master: Int32, slave: Int32)? {
-        var master: Int32 = 0, slave: Int32 = 0
-        return openpty(&master, &slave, nil, nil, nil) == 0 ? (master, slave) : nil
+    /// A private pty standing in for the person's terminal, with the real prompt code on a background
+    /// thread and a stand-in runner that counts how many times it was reached.
+    private final class Session {
+        let master: Int32
+        let slave: Int32
+        var events: [String] = []
+        let lock = NSLock()
+        var outcome: CliConfirmation.Outcome?
+        var thread: Thread?
+        let finished = DispatchSemaphore(value: 0)
+        var runs = 0
+        var threadID: pthread_t?
+
+        init?() {
+            var m: Int32 = 0, s: Int32 = 0
+            guard openpty(&m, &s, nil, nil, nil) == 0 else { return nil }
+            master = m; slave = s
+        }
+
+        func note(_ e: String) { lock.lock(); events.append(e); lock.unlock() }
+
+        func terminal(failWrite: Bool = false, failClear: Bool = false) -> CliConfirmation.Terminal {
+            CliConfirmation.Terminal(
+                isTerminal: { isatty($0) == 1 },
+                clearWaitingInput: { fd in self.note("clear"); return failClear ? false : tcflush(fd, TCIFLUSH) == 0 },
+                write: { fd, bytes in self.note("write"); return failWrite ? false : CliConfirmation.writeAll(fd, bytes) },
+                readLine: { fd in self.note("read"); return CliConfirmation.readLine(from: fd) }
+            )
+        }
+
+        func start(needsQuestion: Bool = true, yes: Bool = false, failWrite: Bool = false, failClear: Bool = false) {
+            let terminal = terminal(failWrite: failWrite, failClear: failClear)
+            let t = Thread {
+                self.lock.lock(); self.threadID = pthread_self(); self.lock.unlock()
+                let result = CliConfirmation.decide(needsQuestion: needsQuestion, yes: yes, inputFD: self.slave, outputFD: self.slave, terminal: terminal)
+                if result == .proceed { self.runs += 1 }
+                self.lock.lock(); self.outcome = result; self.lock.unlock()
+                self.finished.signal()
+            }
+            thread = t
+            t.start()
+        }
+
+        func put(_ text: String) { _ = text.withCString { write(master, $0, strlen($0)) } }
+
+        /// Reads what the program wrote to the terminal until the question is there; false on timeout.
+        func waitForQuestion() -> Bool {
+            var collected = Data()
+            var buffer = [UInt8](repeating: 0, count: 512)
+            let deadline = Date().addingTimeInterval(5)
+            var pollFD = pollfd(fd: master, events: Int16(POLLIN), revents: 0)
+            while Date() < deadline {
+                if poll(&pollFD, 1, 100) > 0 {
+                    let n = read(master, &buffer, buffer.count)
+                    if n > 0 { collected.append(contentsOf: buffer[0..<n]) }
+                    if String(decoding: collected, as: UTF8.self).contains(CliConfirmation.question) { return true }
+                    if n <= 0 { return false }
+                }
+            }
+            return false
+        }
+
+        func result(timeout: TimeInterval = 5) -> CliConfirmation.Outcome? {
+            guard finished.wait(timeout: .now() + timeout) == .success else { return nil }
+            lock.lock(); defer { lock.unlock() }
+            return outcome
+        }
+
+        func finish() { close(master); close(slave) }
     }
 
-    func testAnAnswerFromARealTerminalIsAccepted() throws {
-        let (master, slave) = try XCTUnwrap(pty())
-        defer { close(master); close(slave) }
-        XCTAssertEqual(isatty(slave), 1)
-        _ = "yes\n".withCString { write(master, $0, 4) }
-        var asked = false
-        XCTAssertEqual(CliConfirmation.decide(trust: .caution, yes: false, inputFD: slave, prompt: { asked = true }), .proceed)
-        XCTAssertTrue(asked)
-        _ = "no\n".withCString { write(master, $0, 3) }
-        XCTAssertEqual(CliConfirmation.decide(trust: .destructive, yes: false, inputFD: slave, prompt: {}), .refused("Cancelled."))
-        _ = "\n".withCString { write(master, $0, 1) }
-        XCTAssertEqual(CliConfirmation.decide(trust: .destructive, yes: false, inputFD: slave, prompt: {}), .refused("Cancelled."))
+    func testTheQuestionIsOnScreenBeforeTheAnswerIsReadAndAnAnswerAfterItIsAccepted() throws {
+        let session = try XCTUnwrap(Session())
+        defer { session.finish() }
+        session.start()
+        XCTAssertTrue(session.waitForQuestion(), "the question reached the terminal")
+        XCTAssertNil(session.outcome, "nothing was decided before an answer")
+        session.put("yes\n")
+        XCTAssertEqual(session.result(), .proceed)
+        XCTAssertEqual(session.events, ["clear", "write", "read"], "waiting input is cleared, then the question is written, then an answer is read")
+        XCTAssertEqual(session.runs, 1)
     }
 
-    func testAPipeOrAClosedInputIsNeverAnAnswer() {
+    func testAnAnswerTypedBeforeTheQuestionNeverConfirmsIt() throws {
+        let session = try XCTUnwrap(Session())
+        defer { session.finish() }
+        session.put("yes\n")
+        session.start()
+        XCTAssertTrue(session.waitForQuestion())
+        XCTAssertNil(session.outcome, "the early yes was thrown away, so nothing was decided yet")
+        session.put("no\n")
+        XCTAssertEqual(session.result(), .refused("Cancelled."))
+        XCTAssertEqual(session.runs, 0)
+    }
+
+    func testAPastedSecondLineCannotAnswerAQuestionThePersonCouldNotSee() throws {
+        let session = try XCTUnwrap(Session())
+        defer { session.finish() }
+        session.put("yes\nyes\nyes\n")
+        session.start()
+        XCTAssertTrue(session.waitForQuestion())
+        XCTAssertNil(session.outcome)
+        session.put("\n")
+        XCTAssertEqual(session.result(), .refused("Cancelled."))
+        XCTAssertEqual(session.runs, 0)
+    }
+
+    func testPartialInputWithNoNewlineAndEndOfInputNeverConfirm() throws {
+        let partial = try XCTUnwrap(Session())
+        partial.start()
+        XCTAssertTrue(partial.waitForQuestion())
+        partial.put("yes")
+        close(partial.master)
+        XCTAssertEqual(partial.result(), .refused("No answer was given. Cancelled."), "yes with no line feed is not an answer")
+        XCTAssertEqual(partial.runs, 0)
+        close(partial.slave)
+
+        let eof = try XCTUnwrap(Session())
+        eof.start()
+        XCTAssertTrue(eof.waitForQuestion())
+        close(eof.master)
+        XCTAssertEqual(eof.result(), .refused("No answer was given. Cancelled."))
+        XCTAssertEqual(eof.runs, 0)
+        close(eof.slave)
+    }
+
+    func testReadLineNeedsACompleteLineAndKeepsWhatFollows() {
+        func line(_ text: String, closeAfter: Bool = true) -> String? {
+            var fds: [Int32] = [0, 0]
+            XCTAssertEqual(pipe(&fds), 0)
+            _ = text.withCString { write(fds[1], $0, strlen($0)) }
+            if closeAfter { close(fds[1]) }
+            defer { close(fds[0]); if !closeAfter { close(fds[1]) } }
+            return CliConfirmation.readLine(from: fds[0])
+        }
+        XCTAssertEqual(line("yes\n"), "yes")
+        XCTAssertEqual(line("yes\r\n"), "yes")
+        XCTAssertNil(line("yes"), "end of input before a line feed is not an answer")
+        XCTAssertNil(line(""))
+        XCTAssertNil(line(String(repeating: "y", count: 5000) + "\n"), "an absurdly long line is not an answer")
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&fds), 0)
+        _ = "yes\nsecond\n".withCString { write(fds[1], $0, strlen($0)) }
+        XCTAssertEqual(CliConfirmation.readLine(from: fds[0]), "yes")
+        XCTAssertEqual(CliConfirmation.readLine(from: fds[0]), "second", "the first read takes only its own line")
+        close(fds[0]); close(fds[1])
+    }
+
+    func testTheDetailsAndTheQuestionAreOneWriteBeforeAnyRead() throws {
+        let session = try XCTUnwrap(Session())
+        defer { session.finish() }
+        var writes: [[UInt8]] = []
+        let base = session.terminal()
+        var terminal = base
+        terminal.write = { fd, bytes in writes.append(bytes); return base.write(fd, bytes) }
+        let t = Thread {
+            _ = CliConfirmation.decide(needsQuestion: true, yes: false, inputFD: session.slave, outputFD: session.slave, preface: "script: echo ok\nmachine: lab-01 10.0.0.1\n", terminal: terminal)
+            session.finished.signal()
+        }
+        t.start()
+        XCTAssertTrue(session.waitForQuestion())
+        XCTAssertEqual(writes.count, 1, "one write for the details and the question")
+        XCTAssertEqual(String(decoding: writes[0], as: UTF8.self), "script: echo ok\nmachine: lab-01 10.0.0.1\n" + CliConfirmation.question)
+        XCTAssertEqual(session.events, ["clear", "write", "read"])
+        session.put("no\n")
+        XCTAssertNotNil(session.finished.wait(timeout: .now() + 5) == .success ? true : nil)
+    }
+
+    func testNothingIsClearedOrWrittenWhenNoQuestionIsNeeded() throws {
+        let session = try XCTUnwrap(Session())
+        defer { session.finish() }
+        session.put("keep this for another program\n")
+        let terminal = session.terminal()
+        XCTAssertEqual(CliConfirmation.decide(needsQuestion: false, yes: false, inputFD: session.slave, outputFD: session.slave, terminal: terminal), .proceed)
+        XCTAssertEqual(CliConfirmation.decide(needsQuestion: true, yes: true, inputFD: session.slave, outputFD: session.slave, terminal: terminal), .proceed)
+        XCTAssertEqual(session.events, [], "waiting input is only cleared once a question is certain")
+    }
+
+    func testAnInterruptedReadNeverConfirms() throws {
+        var action = sigaction()
+        action.sa_flags = 0
+        action.__sigaction_u.__sa_handler = { _ in }
+        sigemptyset(&action.sa_mask)
+        var previous = sigaction()
+        XCTAssertEqual(sigaction(SIGUSR1, &action, &previous), 0)
+        defer { sigaction(SIGUSR1, &previous, nil) }
+        let session = try XCTUnwrap(Session())
+        defer { session.finish() }
+        session.start()
+        XCTAssertTrue(session.waitForQuestion())
+        session.lock.lock(); let id = session.threadID; session.lock.unlock()
+        XCTAssertEqual(pthread_kill(try XCTUnwrap(id), SIGUSR1), 0)
+        XCTAssertEqual(session.result(), .refused("No answer was given. Cancelled."))
+        XCTAssertEqual(session.runs, 0)
+    }
+
+    func testAFailedWriteOrFailedClearStopsBeforeAnyAnswerIsRead() throws {
+        let writeFails = try XCTUnwrap(Session())
+        defer { writeFails.finish() }
+        writeFails.put("yes\n")
+        writeFails.start(failWrite: true)
+        XCTAssertEqual(writeFails.result(), .refused(CliConfirmation.questionNotVisible))
+        XCTAssertEqual(writeFails.events, ["clear", "write"], "no read after the question could not be written")
+        XCTAssertEqual(writeFails.runs, 0)
+
+        let clearFails = try XCTUnwrap(Session())
+        defer { clearFails.finish() }
+        clearFails.put("yes\n")
+        clearFails.start(failClear: true)
+        XCTAssertEqual(clearFails.result(), .refused(CliConfirmation.cannotClearInput))
+        XCTAssertEqual(clearFails.events, ["clear"], "nothing is written or read after a failed clear")
+        XCTAssertEqual(clearFails.runs, 0)
+    }
+
+    func testAPipeARedirectedInputOrAnOutputThatIsNotATerminalNeverConfirm() throws {
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(pipe(&fds), 0)
         _ = "yes\nyes\n".withCString { write(fds[1], $0, 8) }
-        var asked = false
-        let piped = CliConfirmation.decide(trust: .caution, yes: false, inputFD: fds[0], prompt: { asked = true })
-        XCTAssertEqual(piped, .refused(CliConfirmation.needsTerminal))
-        XCTAssertFalse(asked, "nothing is asked of a pipe")
+        XCTAssertEqual(CliConfirmation.decide(needsQuestion: true, yes: false, inputFD: fds[0]), .refused(CliConfirmation.needsTerminal), "a pipe")
         close(fds[0]); close(fds[1])
-        XCTAssertEqual(CliConfirmation.decide(trust: .caution, yes: false, inputFD: fds[0], prompt: {}), .refused(CliConfirmation.needsTerminal), "a closed input")
-        XCTAssertEqual(CliConfirmation.decide(trust: .caution, yes: false, inputFD: -1, prompt: {}), .refused(CliConfirmation.needsTerminal))
+        XCTAssertEqual(CliConfirmation.decide(needsQuestion: true, yes: false, inputFD: fds[0]), .refused(CliConfirmation.needsTerminal), "a closed input")
+        XCTAssertEqual(CliConfirmation.decide(needsQuestion: true, yes: false, inputFD: -1), .refused(CliConfirmation.needsTerminal))
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("answer-" + UUID().uuidString)
-        try? "yes\n".write(to: file, atomically: true, encoding: .utf8)
+        try "yes\n".write(to: file, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: file) }
         let fd = open(file.path, O_RDONLY)
         defer { close(fd) }
-        XCTAssertEqual(CliConfirmation.decide(trust: .caution, yes: false, inputFD: fd, prompt: {}), .refused(CliConfirmation.needsTerminal), "a file is not a terminal")
+        XCTAssertEqual(CliConfirmation.decide(needsQuestion: true, yes: false, inputFD: fd), .refused(CliConfirmation.needsTerminal), "a file")
+
+        let session = try XCTUnwrap(Session())
+        defer { session.finish() }
+        var out: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&out), 0)
+        defer { close(out[0]); close(out[1]) }
+        // A stand-in reader that fails the test, so a missing guard fails here instead of waiting on a terminal.
+        var wasRead = false
+        var stand = CliConfirmation.Terminal.system
+        stand.readLine = { _ in wasRead = true; return nil }
+        XCTAssertEqual(CliConfirmation.decide(needsQuestion: true, yes: false, inputFD: session.slave, outputFD: out[1], terminal: stand), .refused(CliConfirmation.questionNotVisible), "a terminal in with output redirected away")
+        XCTAssertFalse(wasRead, "nothing was read")
     }
 
-    func testEndOfInputOnATerminalCancels() throws {
-        let (master, slave) = try XCTUnwrap(pty())
-        close(master)
-        defer { close(slave) }
-        XCTAssertEqual(CliConfirmation.decide(trust: .destructive, yes: false, inputFD: slave, prompt: {}).isProceed, false)
+    func testYesSkipsOnlyTheQuestionAndASafeCommandAsksNothing() throws {
+        let session = try XCTUnwrap(Session())
+        defer { session.finish() }
+        session.start(needsQuestion: true, yes: true)
+        XCTAssertEqual(session.result(), .proceed)
+        XCTAssertEqual(session.events, [], "nothing is cleared, written or read")
+        XCTAssertEqual(CliConfirmation.decide(needsQuestion: false, yes: false, inputFD: -1), .proceed)
+        XCTAssertNotNil(RunText.refusal(for: "echo <PASSWORD>"), "a refusal does not depend on the question")
     }
-
-    func testSafeCommandsAndYesDoNotAsk() {
-        var asked = false
-        XCTAssertEqual(CliConfirmation.decide(trust: .safe, yes: false, inputFD: -1, prompt: { asked = true }), .proceed)
-        XCTAssertEqual(CliConfirmation.decide(trust: .destructive, yes: true, inputFD: -1, prompt: { asked = true }), .proceed)
-        XCTAssertFalse(asked)
-        // --yes skips only the question: the unfilled-placeholder and hidden-mark refusals are checked separately.
-        XCTAssertNotNil(RunText.refusal(for: "echo <PASSWORD>"))
-    }
-}
-
-private extension CliConfirmation.Outcome {
-    var isProceed: Bool { if case .proceed = self { return true } else { return false } }
 }

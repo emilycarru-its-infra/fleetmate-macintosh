@@ -2,15 +2,39 @@ import Foundation
 
 /// What an operator confirmed, and where it will run. A run uses this value and nothing
 /// read later: the command, its label, its trust level and the machines are fixed together.
-public struct ConfirmedRun: Sendable {
+public struct ConfirmedRun: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     /// Text typed by a person, taken from the library or a history entry, or a filled-in
     /// template. Filled-in text only ever travels as a `PlaceholderCommand`, which only a
     /// successful fill creates.
-    public enum Payload: Sendable {
+    public enum Payload: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
         case typed(String)
         case filled(PlaceholderCommand)
         /// A package copied to each machine and installed; the path is the local file.
         case package(path: String, name: String)
+
+        /// Never the text itself: a filled-in command shows its hidden display, and typed text and
+        /// packages show only what kind they are.
+        public var description: String {
+            switch self {
+            case .typed(let text): "typed(\(text.unicodeScalars.count) characters)"
+            case .filled(let command): "filled(\(command.description))"
+            case .package(_, let name): "package(\(PlaceholderCommand.escaped(name)))"
+            }
+        }
+        public var debugDescription: String { description }
+        public var customMirror: Mirror { Mirror(self, children: ["payload": description], displayStyle: .enum) }
+    }
+
+    /// Whether a command that carries a hidden value may be sent at all. It is false until the plain text
+    /// held in `script` and `PlaceholderCommand.commandLine` is replaced by a type that cannot be
+    /// printed (approval requirement 8 in `PlaceholderPolicy.approved`). While it is false, `attempt`
+    /// refuses such a run, so adding a secret-carrying command to the approved list does not make it run.
+    public static let hiddenValuesMayBeSent = false
+
+    public var description: String { "ConfirmedRun(\(payload.description), label: \(labelDisplay), \(targets.count) machines)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror {
+        Mirror(self, children: ["payload": payload.description, "label": labelDisplay, "trust": trust, "targets": targets.map(\.name)], displayStyle: .struct)
     }
 
     public let payload: Payload
@@ -24,21 +48,72 @@ public struct ConfirmedRun: Sendable {
     /// Where the trust level comes from, shown with it.
     public let ratingBasis: RatingBasis
 
+    /// Selected machines that are online but have no address from the last scan, and selected
+    /// machines that are not online. Both are shown before anything is confirmed. A machine with
+    /// no address stops the whole run; one that is not online is left out of it.
+    public private(set) var unresolved: [String] = []
+    public private(set) var offline: [String] = []
+
     public enum RatingBasis: Sendable {
-        /// Rated from the command's text only (typed text and history entries).
+        /// Guessed from the command's text only (typed text).
         case text
-        /// The stricter of the library's level and the text's.
+        /// From a history entry, which keeps no rating of its own: at least caution, and no less
+        /// than the library entry with the same text or the text itself.
+        case history
+        /// The stricter of a library entry's level and the text's. An entry with no level counts as
+        /// at least caution; a level someone set is kept.
         case libraryAndText
         /// Fixed by the app.
         case fixed
 
         public var note: String {
             switch self {
-            case .text: "Rated from the command's text only; it has no stated rating."
+            case .text: "FleetMate guessed this rating from the command's text. Nobody marked it."
+            case .history: "This came from the history, which keeps no rating. It is treated as at least caution."
             case .libraryAndText: "Rated as the stricter of the library's level and the text's."
             case .fixed: "Rated by the app."
             }
         }
+
+    }
+
+    /// The heading. It never says a command is safe unless a person marked it so.
+    public var title: String {
+        if ratingBasis == .libraryAndText || ratingBasis == .fixed { return trust.warningTitle }
+        switch trust {
+        case .safe: return "Run command that reads as safe?"
+        case .caution: return "Run command that reads as caution?"
+        case .destructive: return "Run command that reads as destructive?"
+        }
+    }
+
+    /// The sentence under the heading, in the same terms as `title`.
+    public var explanation: String {
+        guard trust == .safe else { return trust.warningMessage }
+        return ratingBasis == .libraryAndText
+            ? "This library entry is marked safe."
+            : "FleetMate guessed this from the text. That is not a promise that the command is safe."
+    }
+
+    /// The user and port every machine here was confirmed with, or nil if they are not all the same.
+    /// The run connects with these, not with settings read again.
+    public var connection: (user: String, port: Int)? {
+        guard let first = targets.first else { return nil }
+        guard targets.allSatisfy({ $0.user == first.user && $0.port == first.port }) else { return nil }
+        return (first.user, first.port)
+    }
+
+    /// The same value with the machines from a snapshot: those that will run, and the ones left out.
+    public func machines(from snapshot: TargetSnapshot) -> ConfirmedRun {
+        retargeted(to: snapshot)
+    }
+
+    /// The same value with the machines that were skipped, for the confirmation to list.
+    public func listing(unresolved: [String], offline: [String]) -> ConfirmedRun {
+        var copy = self
+        copy.unresolved = unresolved
+        copy.offline = offline
+        return copy
     }
 
     public init(typed script: String, label: String, trust: CommandTrustLevel, recordHistory: Bool, targets: [ConfirmedTarget], basis: RatingBasis = .text) {
@@ -68,6 +143,12 @@ public struct ConfirmedRun: Sendable {
     }
 
     /// The text sent to the machines. For a package, the line recorded in the history.
+    ///
+    /// For a filled-in command this holds every value, secrets included. It is for the runner
+    /// only: never show it, log it or put it in an error. Everything shown comes from
+    /// `scriptDisplayLines`, `scriptHeading` and `displayWords`, which hide masked values.
+    /// An approval requirement in `PlaceholderPolicy.approved` says to replace this with a type
+    /// that cannot be printed before any command is approved.
     public var script: String {
         switch payload {
         case .typed(let text): text
@@ -88,8 +169,11 @@ public struct ConfirmedRun: Sendable {
                     + "\", in a temporary folder chosen when it runs) with -target /.",
                 "The contents are not checked after copying, and nothing here shows a size or a checksum.",
             ]
-        case .typed, .filled:
-            return ConfirmationDisplay.lines(script)
+        case .typed(let text):
+            return ConfirmationDisplay.lines(text)
+        case .filled(let command):
+            // Never the real command line: a filled-in value may be a secret.
+            return command.displayWords
         }
     }
 
@@ -97,9 +181,11 @@ public struct ConfirmedRun: Sendable {
     public var scriptHeading: String {
         switch payload {
         case .package: return "What will happen, step by step"
-        case .typed, .filled:
-            let count = ConfirmationDisplay.lines(script).count
-            return "The script: \(count) line\(count == 1 ? "" : "s"), \(script.unicodeScalars.count) characters, shown with escapes"
+        case .typed(let text):
+            let count = ConfirmationDisplay.lines(text).count
+            return "The script: \(count) line\(count == 1 ? "" : "s"), \(text.unicodeScalars.count) characters, shown with escapes"
+        case .filled(let command):
+            return "The program and each argument, one per line; hidden values are marked (\(command.displayWords.count) words)"
         }
     }
 
@@ -120,15 +206,21 @@ public struct ConfirmedRun: Sendable {
     }
 
     /// The same confirmed command for a different set of machines.
-    public func retargeted(to targets: [ConfirmedTarget]) -> ConfirmedRun {
-        ConfirmedRun(payload: payload, label: label, trust: trust, recordHistory: recordHistory, targets: targets, basis: ratingBasis)
+    public func retargeted(to snapshot: TargetSnapshot) -> ConfirmedRun {
+        ConfirmedRun(payload: payload, label: label, trust: trust, recordHistory: recordHistory, targets: snapshot.targets, basis: ratingBasis)
+            .listing(unresolved: snapshot.unresolved, offline: snapshot.offline)
     }
 
     /// Whether this can start now, checked immediately before it runs. The list that passes
     /// this check is the list `targets` holds, and that is the list the run uses.
     public func attempt(isRunning: Bool, current: TargetSnapshot) -> RunAttempt {
         if case .typed(let text) = payload, let reason = RunText.refusal(for: text) { return .refused(reason) }
+        if case .filled(let command) = payload, command.carriesHiddenValue, !Self.hiddenValuesMayBeSent {
+            return .refused("This command has a hidden value, and a command with a hidden value cannot be sent yet. Nothing was started.")
+        }
         if let problem = current.problem { return .refused(problem) }
+        if !unresolved.isEmpty { return .refused("No address from the last scan for \(unresolved.joined(separator: ", ")). Nothing was started.") }
+        if connection == nil { return .refused("The machines were not confirmed with one user and port. Nothing was started.") }
         if isRunning { return .alreadyRunning }
         if !current.matches(targets) { return .machinesChanged }
         return .ready

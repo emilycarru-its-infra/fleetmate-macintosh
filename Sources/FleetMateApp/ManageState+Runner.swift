@@ -44,9 +44,9 @@ extension ManageState {
         return category.id
     }
 
-    func addCommand(toCategoryID categoryID: UUID, label: String, command: String, trustLevel: CommandTrustLevel) {
+    func addCommand(toCategoryID categoryID: UUID, label: String, command: String, picked: CommandTrustLevel) {
         guard let index = commandCategories.firstIndex(where: { $0.id == categoryID }) else { return }
-        let entry = ManageCommand(label: label, command: command, trustLevel: trustLevel)
+        let entry = ManageCommand(label: label, command: command, trustLevel: ManageCommand.levelToStore(current: nil, picked: picked, touched: true, text: command))
         commandCategories[index].commands.append(entry)
         saveLibrary()
         selectedCategoryID = categoryID
@@ -54,10 +54,13 @@ extension ManageState {
         customCommand = ""
     }
 
-    func editCommand(id: UUID, inCategoryID categoryID: UUID, label: String, command: String, trustLevel: CommandTrustLevel) {
+    /// Save an edit. The entry is looked up as it is now, not as it was when the editor opened, so a
+    /// rating added in between is not lost.
+    func editCommand(id: UUID, inCategoryID categoryID: UUID, label: String, command: String, picked: CommandTrustLevel, touched: Bool) {
         guard let categoryIndex = commandCategories.firstIndex(where: { $0.id == categoryID }),
               let index = commandCategories[categoryIndex].commands.firstIndex(where: { $0.id == id }) else { return }
-        commandCategories[categoryIndex].commands[index] = ManageCommand(id: id, label: label, command: command, trustLevel: trustLevel)
+        let level = ManageCommand.levelToStore(current: commandCategories[categoryIndex].commands[index], picked: picked, touched: touched, text: command)
+        commandCategories[categoryIndex].commands[index] = ManageCommand(id: id, label: label, command: command, trustLevel: level)
         saveLibrary()
     }
 
@@ -89,8 +92,11 @@ extension ManageState {
         results = [:]
     }
 
-    private func makeRunner() -> CommandRunner {
-        CommandRunner(executor: makeExecutor(), concurrency: max(1, config.probeConcurrency), username: config.resolvedSshUser, timeout: 300)
+    /// A runner that connects with the user and port that were confirmed, not with settings read again.
+    private func makeRunner(user: String, port: Int) -> CommandRunner {
+        var shell = config.toSecureShellConfig()
+        shell.port = port
+        return CommandRunner(executor: SecureShellService(config: shell, reportMate: nil), concurrency: max(1, config.probeConcurrency), username: user, timeout: 300)
     }
 
     /// The machines a run would use right now, as they would be connected to: id, name,
@@ -101,6 +107,7 @@ extension ManageState {
         let port = config.toSecureShellConfig().port
         var targets: [ConfirmedTarget] = []
         var unresolved: [String] = []
+        let offline = selectedComputers.filter { !isOnline($0) }.map(\.displayName)
         for computer in onlineSelectedComputers {
             if let address = ipFor(computer), !address.isEmpty {
                 targets.append(ConfirmedTarget(computer: computer, address: address, user: user, port: port, source: scanResult(computer)?.source ?? .none))
@@ -108,7 +115,7 @@ extension ManageState {
                 unresolved.append(computer.displayName)
             }
         }
-        return TargetSnapshot(targets: targets, unresolved: unresolved)
+        return TargetSnapshot(targets: targets, unresolved: unresolved, offline: offline)
     }
 
     /// Run what was confirmed, on the machines and addresses it was confirmed for, after
@@ -118,21 +125,22 @@ extension ManageState {
     func run(_ confirmed: ConfirmedRun) -> RunAttempt {
         let attempt = confirmed.attempt(isRunning: isRunning, current: currentSnapshot())
         guard attempt == .ready else { return attempt }
+        guard let connection = confirmed.connection else { return .refused("The machines were not confirmed with one user and port. Nothing was started.") }
         let targets = confirmed.targets.map(\.runnerTarget)
         switch confirmed.payload {
         case .package(let path, let name):
-            install(packagePath: path, name: name, targets: targets)
+            install(packagePath: path, name: name, targets: targets, connection: connection)
         case .typed, .filled:
-            start(script: confirmed.script, label: confirmed.label, recordHistory: confirmed.recordHistory, targets: targets)
+            start(script: confirmed.script, label: confirmed.label, recordHistory: confirmed.recordHistory, targets: targets, connection: connection)
         }
         return .ready
     }
 
-    private func start(script: String, label: String, recordHistory: Bool, targets: [CommandRunner.Target]) {
+    private func start(script: String, label: String, recordHistory: Bool, targets: [CommandRunner.Target], connection: (user: String, port: Int)) {
         guard !isRunning, !targets.isEmpty else { return }
         if recordHistory { addToHistory(label: label, command: script) }
         beginRun(targets: targets, label: label)
-        let runner = makeRunner()
+        let runner = makeRunner(user: connection.user, port: connection.port)
         runTask = Task { [weak self] in
             await runner.run(script: script, on: targets) { event in
                 Task { @MainActor [weak self] in self?.apply(event) }
@@ -142,12 +150,12 @@ extension ManageState {
     }
 
     /// Copy a package to the confirmed machines and install it.
-    private func install(packagePath path: String, name: String, targets: [CommandRunner.Target]) {
+    private func install(packagePath path: String, name: String, targets: [CommandRunner.Target], connection: (user: String, port: Int)) {
         guard !isRunning, !targets.isEmpty else { return }
         let label = "Install \(name)"
         addToHistory(label: label, command: "installer -pkg \(name) -target /")
         beginRun(targets: targets, label: label)
-        let runner = makeRunner()
+        let runner = makeRunner(user: connection.user, port: connection.port)
         runTask = Task { [weak self] in
             await runner.installPackage(localPath: path, on: targets) { event in
                 Task { @MainActor [weak self] in self?.apply(event) }

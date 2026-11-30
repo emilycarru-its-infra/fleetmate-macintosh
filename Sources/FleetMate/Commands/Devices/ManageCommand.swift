@@ -241,14 +241,17 @@ struct ManageRunSubcommand: AsyncParsableCommand {
         let script: String
         let label: String
         let trust: CommandTrustLevel
+        let basis: ConfirmedRun.RatingBasis
         if let entry = CommandLibrary.find(label: command, in: library) {
             script = entry.command
             label = entry.label
             trust = entry.effectiveTrust
+            basis = .libraryAndText
         } else {
             script = command
             label = command
             trust = CommandTrustLevel.inferred(from: command)
+            basis = .text
         }
         if let template = PlaceholderTemplate.detect(label: label, command: script) {
             print("[ERROR] \(label) needs values for \(template.placeholders.joined(separator: ", ")); run it from the app.".red)
@@ -270,25 +273,23 @@ struct ManageRunSubcommand: AsyncParsableCommand {
             throw ExitCode.failure
         }
 
-        // What is about to run is always shown, on standard error so machine-readable output stays clean.
-        let shown = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: false, targets: [])
-        func note(_ text: String) { FileHandle.standardError.write(Data((text + "\n").utf8)) }
+        // What is about to run is shown on standard error, straight to the descriptor with no buffering,
+        // so machine-readable output on standard output stays clean and the text is on screen before any question.
+        let shown = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: false, targets: [], basis: basis)
         let sshUser = user ?? manage.resolvedSshUser
-        let showDetails = trust != .safe || yes
-        func showRun() {
-            note("\(trust.warningTitle) \(shown.labelDisplay)")
-            note(trust.warningMessage)
-            note("Exactly what will run (\(shown.scriptDisplayLines.count) line\(shown.scriptDisplayLines.count == 1 ? "" : "s"), escaped):")
-            for (number, line) in shown.scriptDisplayLines.enumerated() { note("  \(number + 1)  \(line)") }
-            note("\(targets.count) online machine\(targets.count == 1 ? "" : "s") in \(ConfirmationDisplay.line(target.name)); addresses from the last scan, user \(ConfirmationDisplay.line(sshUser)), port \(manage.toSecureShellConfig().port):")
-            for t in targets {
-                let source = ConfirmedTarget(computer: t.computer, address: t.ip, user: sshUser, port: manage.toSecureShellConfig().port, source: results[t.computer.id]?.source ?? .none).sourceLabel
-                note("  \(ConfirmationDisplay.line(t.computer.displayName))  \(ConfirmationDisplay.line(t.ip))  (\(source))")
-            }
-            note(ConfirmedRun.connectionNotice)
+        let port = manage.toSecureShellConfig().port
+        let needsQuestion = trust != .safe
+        var details = "\(shown.title) \(shown.labelDisplay)\n\(shown.explanation)\n\(shown.ratingBasis.note)\n"
+        details += "Exactly what will run (\(shown.scriptDisplayLines.count) line\(shown.scriptDisplayLines.count == 1 ? "" : "s"), escaped):\n"
+        for (number, line) in shown.scriptDisplayLines.enumerated() { details += "  \(number + 1)  \(line)\n" }
+        details += "\(targets.count) online machine\(targets.count == 1 ? "" : "s") in \(ConfirmationDisplay.line(target.name)); addresses from the last scan, user \(ConfirmationDisplay.line(sshUser)), port \(port):\n"
+        for t in targets {
+            let source = ConfirmedTarget(computer: t.computer, address: t.ip, user: sshUser, port: port, source: results[t.computer.id]?.source ?? .none).sourceLabel
+            details += "  \(ConfirmationDisplay.line(t.computer.displayName))  \(ConfirmationDisplay.line(t.ip))  (\(source))\n"
         }
-        if showDetails { showRun() }
-        switch CliConfirmation.decide(trust: trust, yes: yes, prompt: { print("Type yes to continue: ", terminator: "") }) {
+        details += ConfirmedRun.connectionNotice + "\n"
+        if yes { _ = CliConfirmation.writeAll(STDERR_FILENO, Array(details.utf8)) }
+        switch CliConfirmation.decide(needsQuestion: needsQuestion, yes: yes, preface: details) {
         case .proceed: break
         case .refused(let reason):
             print(reason)

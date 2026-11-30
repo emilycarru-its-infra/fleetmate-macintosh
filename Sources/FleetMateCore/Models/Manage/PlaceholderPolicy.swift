@@ -92,6 +92,10 @@ struct PlaceholderPolicy: Sendable {
     ///  6. no secret in a command-line argument, decided by the slot's rule and not by the
     ///     placeholder's name;
     ///  7. host-key checking before anything sends a secret (host-key checking is off today).
+    ///  8. `ConfirmedRun.script` holds every value of a filled-in command, secrets included, as a
+    ///     plain string, and so does `PlaceholderCommand.commandLine`. Replace both with a type
+    ///     that cannot be printed, logged or put in an error, and that only the runner can open.
+    ///     Today everything shown comes from `displayWords`, which hides masked values.
     /// A test fails when this list stops being empty, so that adding one is a decision.
     static let approved = PlaceholderPolicy(rules: [])
 }
@@ -137,13 +141,28 @@ public enum PlaceholderRefusal: Error, LocalizedError, Equatable, Sendable {
 }
 
 /// A filled-in command. Only a template that passed every check produces one.
-public struct PlaceholderCommand: Sendable {
-    /// The shell text to run.
+public struct PlaceholderCommand: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// The shell text to run. It holds every value, secrets included: never show, log or print it.
     public let commandLine: String
-    /// The program and its arguments, as the shell will pass them.
+    /// The program and its arguments, as the shell will pass them. Same warning.
     public let words: [String]
     /// The same words for display, from the one function that shows values anywhere.
     public let displayWords: [String]
+    /// True when a value that is hidden on screen is part of the command line.
+    public let carriesHiddenValue: Bool
+
+    init(commandLine: String, words: [String], displayWords: [String], carriesHiddenValue: Bool) {
+        self.commandLine = commandLine
+        self.words = words
+        self.displayWords = displayWords
+        self.carriesHiddenValue = carriesHiddenValue
+    }
+
+    /// Printing, interpolating, debugging and reflecting (`dump`, a debugger, a crash report built from
+    /// the value) all give the hidden display only.
+    public var description: String { "PlaceholderCommand(" + displayWords.joined(separator: " ") + ")" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: ["displayWords": displayWords], displayStyle: .struct) }
 
     /// What stands for a hidden value. A value can never contain it as typed: display
     /// writes every character outside printable ASCII as an escape.

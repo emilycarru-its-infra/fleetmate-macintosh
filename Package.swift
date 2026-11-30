@@ -27,9 +27,8 @@ let package = Package(
         // 1.12 added Metal shaders, which the Command Line Tools cannot compile.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.11.2"..<"1.12.0"),
         // The agent terminal: lane sidebar, terminals, status feed and dock.
-        // Pinned to a commit on AgentsMate's main; agentsmate-sync.yml moves
-        // this revision whenever AgentsMate's main moves and FleetMate still
-        // builds and tests.
+        // Pinned to a commit on AgentsMate's main. A pin pull
+        // request moves it and DevMate's together.
         .package(url: "https://github.com/focusedsystems/agentsmate.git", revision: "9669e309efae6869d7280ef9358cd9b8877b40e4"),
         // The run view: stages, jobs and steps with the selected step's log,
         // and the approval card. Pinned to a commit on DevMate's main.

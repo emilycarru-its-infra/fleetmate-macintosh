@@ -23,9 +23,8 @@ on:
   # Every pull request runs, docs-only ones included: main requires this
   # check, and a check that never starts would hold the pull request forever.
   pull_request:
-  # reportmate-sync and agentsmate-sync start this run on their branches,
-  # because a pull request they open with GITHUB_TOKEN does not trigger
-  # pull_request workflows.
+  # reportmate-sync starts this run on its branch, because a pull request it
+  # opens with GITHUB_TOKEN does not trigger pull_request workflows.
   workflow_dispatch:
 
 permissions:

@@ -208,6 +208,16 @@ struct TicketsView: View {
     @State private var focusFeedEntryId: Int?
     /// The comment just scrolled to, briefly tinted so the eye finds it.
     @State private var highlightedFeedEntryId: Int?
+    /// The comment an Inbox row opened. The Comments filter always lists it,
+    /// even when its text reads like a system entry.
+    @State private var revealedFeedEntryId: Int?
+    /// The comment held below the Activity bar while the sections above it
+    /// finish loading. Scrolling by hand lets go of it.
+    @State private var heldFeedEntryId: Int?
+    @State private var activityBarHeight: CGFloat = 0
+    @State private var detailScrollHeight: CGFloat = 0
+    /// How wide the Tasks row's buttons are; the Activity filter matches them.
+    @State private var taskActionsWidth: CGFloat?
     @State private var isCommentPrivate = false
     @State private var isAddingComment = false
     /// Files to upload with the next comment.
@@ -686,7 +696,9 @@ struct TicketsView: View {
     var filteredFeed: [TdxFeedEntry] {
         switch feedFilter {
         case .comments:
-            return ticketFeed.filter { Self.isUserComment($0) }
+            return ticketFeed.filter {
+                Self.isUserComment($0) || ($0.id != nil && $0.id == revealedFeedEntryId)
+            }
         case .edits:
             return ticketFeed.filter { entry in
                 guard let body = entry.body, !body.isEmpty else { return false }
@@ -760,6 +772,10 @@ struct TicketsView: View {
             isCommentDropTargeted = false
             replyingToEntryId = nil
             pendingReplyDeletion = nil
+            feedFilter = .comments
+            revealedFeedEntryId = nil
+            heldFeedEntryId = nil
+            highlightedFeedEntryId = nil
             saveErrorMessage = nextId.flatMap { commentPostErrors[$0] }
             ticketContacts = []
             groupMembers = []
@@ -838,6 +854,9 @@ struct TicketsView: View {
             applyMeMode()
             filters.buildFromTickets(newTickets)
         }
+        .onChange(of: viewMode) { _, mode in
+            if mode == .inbox { showFilters = false }
+        }
         // Assigned to Me is a work queue, read as a list: turning it on from
         // the board switches back to List.
         .onChange(of: assignedToMe) { _, isOn in
@@ -851,7 +870,9 @@ struct TicketsView: View {
             switch command {
             case .refresh:       refreshCurrentView()
             case .newItem:       showCreateTicket = true
-            case .toggleFilters: showFilters.toggle()
+            case .toggleFilters:
+                // The Inbox's filter is Unread Only, in the Filters button's place.
+                if viewMode == .inbox { inboxUnreadOnly.toggle() } else { showFilters.toggle() }
             case .clearFilters:
                 filters.clearAll()
                 showClosed = false
@@ -871,13 +892,6 @@ struct TicketsView: View {
                     viewMode = viewMode == .inbox ? .table : .inbox
                 }
                 ViewModePill(selection: $viewMode)
-
-                if viewMode == .inbox {
-                    Toggle(isOn: $inboxUnreadOnly) {
-                        Label("Unread Only", systemImage: "line.3.horizontal.decrease")
-                    }
-                    .help(inboxUnreadOnly ? "Show all comments" : "Show only unread comments")
-                }
 
                 if viewMode == .board {
                     // A menu-style Picker in the toolbar draws an empty
@@ -936,13 +950,22 @@ struct TicketsView: View {
                       ? "Waiting to identify you in TeamDynamix"
                       : "Show only tickets you are responsible for")
 
-                Button(action: { showFilters.toggle() }) {
-                    Label("Filters", systemImage: filters.hasActiveFilters
-                        ? "line.3.horizontal.decrease.circle.fill"
-                        : "line.3.horizontal.decrease.circle")
-                }
-                .autoClosingPopover(isPresented: $showFilters, arrowEdge: .bottom) {
-                    FilterPanelView(filters: filters)
+                // One filter button: the Inbox's Unread Only takes the place
+                // of the ticket filters, which don't apply to it.
+                if viewMode == .inbox {
+                    Toggle(isOn: $inboxUnreadOnly) {
+                        Label("Unread Only", systemImage: "line.3.horizontal.decrease")
+                    }
+                    .help(inboxUnreadOnly ? "Show all comments" : "Show only unread comments")
+                } else {
+                    Button(action: { showFilters.toggle() }) {
+                        Label("Filters", systemImage: "line.3.horizontal.decrease")
+                    }
+                    .help("Filter tickets")
+                    .accessibilityValue(filters.hasActiveFilters ? "On" : "Off")
+                    .autoClosingPopover(isPresented: $showFilters, arrowEdge: .bottom) {
+                        FilterPanelView(filters: filters)
+                    }
                 }
 
                 Button(action: { showCreateTicket = true }) {
@@ -1075,7 +1098,7 @@ struct TicketsView: View {
                 ContentUnavailableView.search(text: searchText)
             } else {
                 ContentUnavailableView {
-                    Label("No Matching Tickets", systemImage: "line.3.horizontal.decrease.circle")
+                    Label("No Matching Tickets", systemImage: "line.3.horizontal.decrease")
                 } description: {
                     Text(assignedToMe ? "No open tickets are assigned to you." : "No tickets match the current filters.")
                 } actions: {
@@ -1623,7 +1646,8 @@ struct TicketsView: View {
                                 .id("workflow-\(ticketId)")
                                 Divider().padding(.vertical, 8)
                                 TicketTasksView(ticketId: ticketId, service: appState.tdxService,
-                                                refreshToken: ticketActivityRevision) {
+                                                refreshToken: ticketActivityRevision,
+                                                onActionsWidth: { taskActionsWidth = $0 }) {
                                     ticketChanged(ticketId)
                                 }
                                 .id("tasks-\(ticketId)")
@@ -1643,6 +1667,7 @@ struct TicketsView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.top, 10)
                                 .padding(.bottom)
+                                .id("activity")
                         } header: {
                             VStack(alignment: .leading, spacing: 0) {
                                 Divider().padding(.bottom, 8)
@@ -1651,9 +1676,22 @@ struct TicketsView: View {
                             }
                             .padding(.top, 8)
                             .background(Color(nsColor: .windowBackgroundColor))
+                            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                                activityBarHeight = $0
+                            }
                         }
                     }
                     .padding(.horizontal)
+                    }
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                        detailScrollHeight = $0
+                        alignHeldComment(proxy)
+                    }
+                    .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentSize.height }) { _, _ in
+                        alignHeldComment(proxy)
+                    }
+                    .onScrollPhaseChange { _, phase in
+                        if phase == .tracking || phase == .interacting { heldFeedEntryId = nil }
                     }
                     .onChange(of: scrollToCommentToken) { _, _ in
                         withAnimation(.easeInOut(duration: 0.25)) {
@@ -2630,27 +2668,33 @@ struct TicketsView: View {
     /// feed below is showing. Scrolling either of those away leaves you reading
     /// a list with no label on it.
     private var activityHeader: some View {
-        HStack(spacing: 10) {
-            Text("Activity")
-                .appFont(.headline)
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) { isCommentSectionExpanded.toggle() }
-                if isCommentSectionExpanded { commentFocused = true }
-            } label: {
-                Label(hasCommentDraft && !isCommentSectionExpanded ? "Add Comment (Draft)" : "Add Comment",
-                      systemImage: "square.and.pencil")
+        // In a pane too narrow for one row, the filter moves below the title.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                activityTitle
+                Spacer(minLength: 10)
+                // As wide as the Tasks row's buttons above, so their edges line up.
+                ActivityFilterControl(selection: $feedFilter, minimumWidth: taskActionsWidth ?? 0)
             }
-            .help(isCommentSectionExpanded ? "Close the comment editor" : "Write a comment")
-            Spacer()
-            Picker("", selection: $feedFilter) {
-                Text("Comments").tag(FeedFilterType.comments)
-                Text("Edits").tag(FeedFilterType.edits)
-                Text("Status").tag(FeedFilterType.statusChanges)
-                Text("All").tag(FeedFilterType.all)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) { activityTitle }
+                ActivityFilterControl(selection: $feedFilter)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 320)
         }
+    }
+
+    @ViewBuilder
+    private var activityTitle: some View {
+        Text("Activity")
+            .appFont(.headline)
+        Button {
+            withAnimation(.easeInOut(duration: 0.15)) { isCommentSectionExpanded.toggle() }
+            if isCommentSectionExpanded { commentFocused = true }
+        } label: {
+            Label(hasCommentDraft && !isCommentSectionExpanded ? "Add Comment (Draft)" : "Add Comment",
+                  systemImage: "square.and.pencil")
+        }
+        .help(isCommentSectionExpanded ? "Close the comment editor" : "Write a comment")
     }
 
     /// Writing a comment or a reply: automatic refreshes wait until it is
@@ -2708,35 +2752,54 @@ struct TicketsView: View {
         }
     }
 
-    /// Open the Inbox's comment where it sits in the activity. The activity is
-    /// at the end of a lazy stack, so the Add Comment anchor beside it is
-    /// reached first and the comment a moment later, once it is laid out.
+    /// Open the Inbox's comment where it sits in the activity, just below the
+    /// pinned Activity bar. It is held there for a moment, because Workflow,
+    /// Tasks and the description load above it and push it down.
     private func scrollToFocusedComment(_ proxy: ScrollViewProxy) {
         guard let target = focusFeedEntryId, ticketFeed.contains(where: { $0.id == target }) else { return }
         focusFeedEntryId = nil
-        if !filteredFeed.contains(where: { $0.id == target }) { feedFilter = .all }
-        proxy.scrollTo("addComment", anchor: .top)
+        revealedFeedEntryId = target
+        feedFilter = .comments
+        // The activity is at the end of a lazy stack: reaching it lays it out,
+        // and only then can the comment itself be scrolled to.
+        proxy.scrollTo("activity", anchor: .top)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
-            withAnimation(.easeInOut(duration: 0.25)) {
-                proxy.scrollTo("feed-\(target)", anchor: .top)
-            }
+            guard revealedFeedEntryId == target else { return }
+            heldFeedEntryId = target
             highlightedFeedEntryId = target
+            alignHeldComment(proxy)
             try? await Task.sleep(for: .seconds(2))
+            if heldFeedEntryId == target { heldFeedEntryId = nil }
             if highlightedFeedEntryId == target {
                 withAnimation(.easeOut(duration: 0.6)) { highlightedFeedEntryId = nil }
             }
         }
     }
 
+    /// Put the held comment's top edge below the Activity bar. `scrollTo`
+    /// ignores pinned headers, so `.top` would leave the comment under it. The
+    /// comment's marker has no height, so this fraction of the viewport is
+    /// exactly where it lands.
+    private func alignHeldComment(_ proxy: ScrollViewProxy) {
+        guard let target = heldFeedEntryId, detailScrollHeight > 0 else { return }
+        let top = min((activityBarHeight + 10) / detailScrollHeight, 1)
+        proxy.scrollTo("feed-\(target)", anchor: UnitPoint(x: 0.5, y: top))
+    }
+
     private func feedEntryRow(_ entry: TdxFeedEntry) -> some View {
-        feedEntryRowContent(entry)
-            .id("feed-\(entry.id ?? 0)")
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.accentColor.opacity(entry.id != nil && entry.id == highlightedFeedEntryId ? 0.15 : 0))
-                    .padding(-4)
-            )
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .frame(height: 0)
+                .id("feed-\(entry.id ?? 0)")
+                .accessibilityHidden(true)
+            feedEntryRowContent(entry)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.accentColor.opacity(entry.id != nil && entry.id == highlightedFeedEntryId ? 0.15 : 0))
+                        .padding(-4)
+                )
+        }
     }
 
     private func feedEntryRowContent(_ entry: TdxFeedEntry) -> some View {
@@ -3789,6 +3852,9 @@ enum FeedFilterType: String, CaseIterable {
     case edits = "Edits"
     case statusChanges = "Status Changes"
     case all = "All"
+
+    /// The Activity bar's label.
+    var shortLabel: String { self == .statusChanges ? "Status" : rawValue }
 }
 
 // MARK: - Detail Row

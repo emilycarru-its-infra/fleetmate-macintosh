@@ -7,6 +7,8 @@ struct TicketTasksView: View {
     let ticketId: Int
     let service: TdxService
     let refreshToken: Int
+    /// The width of the row's buttons, so other rows can line up with them.
+    var onActionsWidth: (CGFloat) -> Void = { _ in }
     let onChanged: () -> Void
 
     @State private var isExpanded = false
@@ -28,17 +30,21 @@ struct TicketTasksView: View {
                 }.buttonStyle(.plain)
                     .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
                 Spacer()
-                Button { selection = .init(mode: .template) } label: {
-                    Text("Apply Template…").sharedButtonWidth()
+                HStack {
+                    Button { selection = .init(mode: .template) } label: {
+                        Text("Apply Template…").sharedButtonWidth()
+                    }
+                        .disabled(isLoading || selection != nil)
+                    Button { selection = .init(mode: .create) } label: {
+                        Text("Add Task…").sharedButtonWidth()
+                    }
+                        .disabled(isLoading || selection != nil)
+                    Button("Refresh", systemImage: "arrow.clockwise") { reload += 1 }
+                        .labelStyle(.iconOnly).help("Refresh tasks")
+                        .disabled(isLoading || selection != nil)
                 }
-                    .disabled(isLoading || selection != nil)
-                Button { selection = .init(mode: .create) } label: {
-                    Text("Add Task…").sharedButtonWidth()
-                }
-                    .disabled(isLoading || selection != nil)
-                Button("Refresh", systemImage: "arrow.clockwise") { reload += 1 }
-                    .labelStyle(.iconOnly).help("Refresh tasks")
-                    .disabled(isLoading || selection != nil)
+                .fixedSize()
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { onActionsWidth($0) }
             }
             if isExpanded {
                 if isLoading { ProgressView("Loading tasks…").controlSize(.small) }

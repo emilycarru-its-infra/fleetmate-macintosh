@@ -356,9 +356,13 @@ final class TdxRichBodyTests: XCTestCase {
         XCTAssertEqual(TdxTableColumnSizer.widths(minimums: [80, 90], ideals: [200, 400], available: 100), [80, 90])
     }
 
-    func testOneVeryLongCellDoesNotTakeEveryColumnsRoom() {
-        let widths = TdxTableColumnSizer.widths(minimums: [30, 50], ideals: [60, 5_000], available: 10_000)
-        XCTAssertEqual(widths, [60, TdxTableColumnSizer.maxIdealWidth])
+    func testTableWithLongCellsFillsTheWidthAndTheLastColumnTakesTheRest() {
+        let widths = TdxTableColumnSizer.widths(minimums: [30, 50], ideals: [60, 5_000], available: 1_000)
+        XCTAssertEqual(widths, [60, 940])
+    }
+
+    func testTableThatFitsOnSingleLinesKeepsItsNaturalWidth() {
+        XCTAssertEqual(TdxTableColumnSizer.widths(minimums: [30, 20], ideals: [60, 40], available: 1_000), [60, 40])
     }
 
     func testUnknownAvailableWidthUsesIdeals() {

@@ -905,7 +905,8 @@ public enum TdxTableColumnSizer {
     /// Content widths per column. Each column gets at least its narrowest
     /// width (the longest word in it) and at most its ideal width (its
     /// longest line, capped). When the ideals fit they are used as they are;
-    /// when they do not, columns shrink toward their minimums in proportion to
+    /// when they do not (or when a cell is too long for one line, so the
+    /// table spans the width), columns grow or shrink toward their minimums in proportion to
     /// how much each can give. When even the minimums do not fit, they are
     /// returned and the table scrolls sideways.
     public static func widths(minimums: [Double], ideals: [Double], available: Double) -> [Double] {
@@ -915,7 +916,15 @@ public enum TdxTableColumnSizer {
         let wantTotal = wants.reduce(0, +)
         let minTotal = mins.reduce(0, +)
         guard available.isFinite, available > 0 else { return wants }
-        if wantTotal <= available { return wants }
+        if wantTotal <= available {
+            // A table with a cell too long for one line fills the width: the
+            // columns before the last keep what they need and the last takes
+            // the rest. A table that fits on single lines stays as it is.
+            let wraps = ideals.contains { $0 > maxIdealWidth }
+            guard wraps, var last = wants.last else { return wants }
+            last += available - wantTotal
+            return Array(wants.dropLast()) + [last]
+        }
         if minTotal >= available { return mins }
         let room = available - minTotal
         let flex = wantTotal - minTotal

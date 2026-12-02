@@ -337,6 +337,70 @@ final class TdxRichBodyTests: XCTestCase {
         XCTAssertEqual(table.headerRowCount, 0)
     }
 
+    // MARK: - Description shapes
+
+    private let descriptionSample = """
+    <p>Hello team,</p>
+    <p>Thanks for the update. The steps are below.</p>
+    <div>https://help.example.org/steps</div>
+    <p>Please follow these in order:</p>
+    <ol>
+      <li><strong>Back up</strong> the laptop before starting.</li>
+      <li>Open <strong>Settings</strong>, then choose Updates.</li>
+      <li>Install the pending update.</li>
+      <li>Restart when asked.</li>
+      <li>Confirm that <strong>everything</strong> still opens.</li>
+    </ol>
+    <p>If anything looks wrong, <strong>stop and reply here</strong>.</p>
+    <div>Kind regards,<br>Sample Person<br>Help Desk<br>555-0100</div>
+    """
+
+    func testDescriptionKeepsParagraphsListUrlAndSignature() {
+        let body = parse(descriptionSample)
+        XCTAssertEqual(body.blocks.count, 7)
+        guard case .list(let list) = body.blocks[4] else { return XCTFail("no list after the paragraph") }
+        XCTAssertTrue(list.ordered)
+        XCTAssertEqual(list.items.count, 5)
+        XCTAssertEqual(list.items[0], [.paragraph([Run("Back up", style: .bold), Run(" the laptop before starting.")])])
+        guard case .paragraph(let urlRuns) = body.blocks[2] else { return XCTFail("no url paragraph") }
+        XCTAssertEqual(urlRuns, [Run("https://help.example.org/steps", link: URL(string: "https://help.example.org/steps"))])
+        guard case .paragraph(let signature) = body.blocks[6] else { return XCTFail("no signature") }
+        XCTAssertEqual(text(signature), "Kind regards,\nSample Person\nHelp Desk\n555-0100")
+    }
+
+    func testDescriptionPlainTextNumbersItemsAndSeparatesBlocks() {
+        let plain = parse(descriptionSample).plainText
+        XCTAssertTrue(plain.contains("Please follow these in order:\n\n1. Back up the laptop before starting.\n2. Open Settings, then choose Updates.\n3. Install"))
+        XCTAssertTrue(plain.contains("5. Confirm that everything still opens.\n\nIf anything looks wrong"))
+        XCTAssertTrue(plain.hasSuffix("Kind regards,\nSample Person\nHelp Desk\n555-0100"))
+        XCTAssertTrue(plain.contains("Hello team,\n\nThanks for the update."))
+        XCTAssertEqual(TdxRichBody.plainText(fromHTML: descriptionSample), plain)
+    }
+
+    func testParagraphsAsPAndAsDivBothSeparate() {
+        XCTAssertEqual(parse("<p>One</p><p>Two</p>").blocks, [.paragraph([Run("One")]), .paragraph([Run("Two")])])
+        XCTAssertEqual(parse("<div>One</div><div>Two</div>").blocks, [.paragraph([Run("One")]), .paragraph([Run("Two")])])
+        XCTAssertEqual(parse("<div>One</div>loose text<div>Two</div>").blocks.count, 3)
+    }
+
+    func testListItemsDirectlyAfterTextAreNotGluedTogether() {
+        let body = parse("<p>Intro.</p><ol><li>Donation.</li><li>A device that works.</li></ol>")
+        XCTAssertEqual(body.plainText, "Intro.\n\n1. Donation.\n2. A device that works.")
+        XCTAssertEqual(parse("Intro.<ol><li>One</li><li>Two</li></ol>After").plainText, "Intro.\n\n1. One\n2. Two\n\nAfter")
+    }
+
+    func testFallbackPlainTextNeverGluesBlocksOrItems() {
+        let html = "<p>Intro.</p><ol><li>Donation.</li><li>A device.</li></ol><div>After</div>Tail<br>Line &amp; more"
+        XCTAssertEqual(TdxRichBody.fallbackPlainText(html), "Intro.\n\n• Donation.\n• A device.\n\nAfter\nTail\nLine & more")
+    }
+
+    func testDescriptionSavedAsPlainTextKeepsItsLines() {
+        let html = TdxRichBody.html(forDescription: "First line\nSecond & third")
+        XCTAssertEqual(html, "First line<br>Second &amp; third")
+        XCTAssertEqual(parse(html).plainText, "First line\nSecond & third")
+        XCTAssertEqual(TdxRichBody.html(forDescription: "<p>Already html</p>"), "<p>Already html</p>")
+    }
+
     // MARK: - Column sizing
 
     func testColumnsKeepTheirIdealWidthWhenThereIsRoom() {

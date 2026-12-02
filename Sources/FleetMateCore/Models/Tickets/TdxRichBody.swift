@@ -207,6 +207,48 @@ public struct TdxRichBody: Equatable, Sendable {
         return TdxRichBody(blocks: out)
     }
 
+    // MARK: - Plain text from HTML
+
+    /// A body as plain text for copying, quoting, previews and the editing
+    /// box: paragraphs, headings and tables separated by blank lines, list
+    /// items one per line with their numbers or bullets, `<br>` as a line
+    /// break. Uses the formatted parse, and the line-based fallback when the
+    /// input is too large or deep for it.
+    public static func plainText(fromHTML html: String, webRoot: URL? = nil) -> String {
+        if let body = parse(html, webRoot: webRoot) { return body.plainText }
+        return fallbackPlainText(html)
+    }
+
+    /// Flatten HTML without building blocks: every closing block tag and
+    /// `<br>` ends a line, list items start with a bullet, then tags go and
+    /// entities decode. Blocks never run together.
+    public static func fallbackPlainText(_ html: String) -> String {
+        var text = html
+        let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
+        text = text.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: options)
+        text = text.replacingOccurrences(of: "<(ul|ol)(\\s[^>]*)?>", with: "\n", options: options)
+        text = text.replacingOccurrences(of: "<li(\\s[^>]*)?>", with: "• ", options: options)
+        text = text.replacingOccurrences(of: "</(p|div|li|tr|h[1-6]|ul|ol|table|blockquote|pre)\\s*>", with: "\n", options: options)
+        text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        text = TdxFeedBody.decodeEntities(text.replacingOccurrences(of: "&nbsp;", with: "\u{00A0}"))
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+        text = text.replacingOccurrences(of: "[ \\t]+\n", with: "\n", options: .regularExpression)
+        text = text.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A ticket description as HTML for `parse`. TeamDynamix stores them as
+    /// HTML, but one saved as plain text has no tags and keeps its lines with
+    /// newlines, which HTML would collapse; those are escaped and given
+    /// `<br>` line breaks.
+    public static func html(forDescription description: String) -> String {
+        guard !description.contains("<") else { return description }
+        return description
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\n", with: "<br>")
+    }
+
     fileprivate static let hardBreak: Character = "\u{2028}"
 }
 

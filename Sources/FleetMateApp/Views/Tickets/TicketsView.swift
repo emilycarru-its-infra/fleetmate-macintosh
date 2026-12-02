@@ -2300,9 +2300,7 @@ struct TicketsView: View {
                         .background(Color.secondary.opacity(0.06))
                         .cornerRadius(6)
                 } else {
-                    Text(text)
-                        .appFont(.body)
-                        .textSelection(.enabled)
+                    FeedBodyView(html: TdxRichBody.html(forDescription: ticket.description ?? ""), isReply: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(8)
                         .background(Color.secondary.opacity(0.06))
@@ -3259,9 +3257,19 @@ struct TicketsView: View {
             isSavingDescription = true
             defer { isSavingDescription = false }
             do {
-                let htmlDesc = trimmedDesc.isEmpty ? "" : trimmedDesc
-                    .split(separator: "\n", omittingEmptySubsequences: false)
-                    .map { "<p>\($0)</p>" }
+                // The editing box shows paragraphs separated by blank lines;
+                // each line becomes one paragraph, so the blank lines are not
+                // saved as empty paragraphs. Text is escaped so a "<" typed
+                // or decoded from the original stays text.
+                let htmlDesc = trimmedDesc
+                    .split(separator: "\n", omittingEmptySubsequences: true)
+                    .map { line in
+                        let escaped = String(line)
+                            .replacingOccurrences(of: "&", with: "&amp;")
+                            .replacingOccurrences(of: "<", with: "&lt;")
+                            .replacingOccurrences(of: ">", with: "&gt;")
+                        return "<p>\(escaped)</p>"
+                    }
                     .joined()
 
                 let changes: [String: Any] = [
@@ -3829,19 +3837,7 @@ struct TicketsView: View {
 
     /// Strip HTML tags and decode entities for plain-text display
     static func decodeHtml(_ html: String) -> String {
-        var result = html
-        result = result.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
-        result = result.replacingOccurrences(of: "</p>", with: "\n", options: .caseInsensitive)
-        result = result.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        result = result.replacingOccurrences(of: "&nbsp;", with: " ")
-        result = result.replacingOccurrences(of: "&amp;", with: "&")
-        result = result.replacingOccurrences(of: "&lt;", with: "<")
-        result = result.replacingOccurrences(of: "&gt;", with: ">")
-        result = result.replacingOccurrences(of: "&quot;", with: "\"")
-        result = result.replacingOccurrences(of: "&#39;", with: "'")
-        result = result.replacingOccurrences(of: "&apos;", with: "'")
-        result = result.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+        TdxRichBody.plainText(fromHTML: html)
     }
 }
 

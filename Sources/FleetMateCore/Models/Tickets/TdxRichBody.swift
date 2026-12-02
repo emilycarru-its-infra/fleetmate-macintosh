@@ -185,7 +185,10 @@ public struct TdxRichBody: Equatable, Sendable {
     // MARK: - Parsing
 
     /// Longest HTML the parser will take, in characters.
-    public static let maxInputLength = 600_000
+    public static let maxInputLength = 200_000
+
+    /// Numbers an ordered list may start from; anything else starts at 1.
+    public static let maxListStart = 0...1_000_000
 
     /// Parse `html`, resolving relative links and image sources against
     /// `webRoot`. Nil when the input is too large, too deep or too busy to
@@ -240,6 +243,10 @@ private struct DOMBuilder {
     var stack: [Node] = []
     var nodeCount = 0
     var failed = false
+    var gtCache: String.Index?
+    var gtCache_from = "".startIndex
+    var noMoreGreaterThan = false
+    var quoteBudget = 1_000_000
 
     init() { stack = [root] }
 
@@ -287,7 +294,9 @@ private struct DOMBuilder {
                 }
                 let body = html[afterLT..<close]
                 let name = tagName(body)
-                let attrs = String(body.dropFirst(name.count))
+                // Attribute values are read with regular expressions; a bounded
+                // string keeps that linear.
+                let attrs = String(body.dropFirst(name.count).prefix(4_000))
                 let selfClosing = body.hasSuffix("/")
                 let afterTag = html.index(after: close)
                 if Self.skippedTags.contains(name) {
@@ -309,26 +318,48 @@ private struct DOMBuilder {
         body.prefix(while: { $0.isASCIILetter || $0.isNumber }).lowercased()
     }
 
+    /// The first `>` at or after `from`, found without rescanning: a search
+    /// that has already passed `from` and found its `>` is reused, and one
+    /// that found none means no later position will either. Total work over
+    /// a document stays linear however many `<` it holds.
+    private mutating func nextGreaterThan(in html: String, from: String.Index) -> String.Index? {
+        if noMoreGreaterThan { return nil }
+        if let cached = gtCache, from >= gtCache_from, from <= cached { return cached }
+        guard let found = html[from...].firstIndex(of: ">") else {
+            noMoreGreaterThan = true
+            return nil
+        }
+        gtCache = found
+        gtCache_from = from
+        return found
+    }
+
     /// The `>` that ends the tag starting at `from`, skipping any inside a
-    /// quoted attribute value. Falls back to the first `>` when quotes are
-    /// unbalanced, so a stray apostrophe can't swallow the document.
-    private func tagEnd(in html: String, from: String.Index) -> String.Index? {
+    /// quoted attribute value. Quote scanning is limited per tag and across
+    /// the document; past either limit, or when quotes are unbalanced, the
+    /// first `>` ends the tag, so a stray apostrophe can't swallow the
+    /// document or make the scan quadratic.
+    private mutating func tagEnd(in html: String, from: String.Index) -> String.Index? {
+        guard let plain = nextGreaterThan(in: html, from: from) else { return nil }
+        guard quoteBudget > 0 else { return plain }
         var quote: Character?
         var index = from
         var scanned = 0
-        while index < html.endIndex, scanned < 8_000 {
+        while index < html.endIndex, scanned < 2_000 {
             let c = html[index]
             if let q = quote {
                 if c == q { quote = nil }
             } else if c == "\"" || c == "'" {
                 quote = c
             } else if c == ">" {
+                quoteBudget -= scanned
                 return index
             }
             index = html.index(after: index)
             scanned += 1
         }
-        return html[from...].firstIndex(of: ">")
+        quoteBudget -= scanned
+        return plain
     }
 
     /// Past the closing tag of a skipped element, or the end of the input
@@ -752,7 +783,12 @@ private enum BlockWalker {
             if !inner.isEmpty { items.append(inner) }
         }
         guard !items.isEmpty else { return nil }
-        let start = ordered ? (TdxFeedBody.attribute("start", in: node.attrs).flatMap { Int($0) } ?? 1) : 1
+        // A hostile `start` near Int.max would overflow the item numbering.
+        var start = 1
+        if ordered, let parsed = TdxFeedBody.attribute("start", in: node.attrs).flatMap({ Int($0) }),
+           TdxRichBody.maxListStart.contains(parsed) {
+            start = parsed
+        }
         return TdxRichBody.List(ordered: ordered, start: start, items: items)
     }
 
@@ -800,6 +836,12 @@ private enum BlockWalker {
             rawRows.append((cells, inHead || cells.allSatisfy(\.isHeader)))
         }
         guard !rawRows.isEmpty else { return nil }
+        // A first row made only of bold cells is a header written without
+        // `<th>`, which editors commonly produce.
+        if rawRows.count > 1, !rawRows[0].header,
+           rawRows[0].cells.allSatisfy({ !$0.runs.isEmpty && $0.runs.allSatisfy { $0.style.contains(.bold) } }) {
+            rawRows[0].header = true
+        }
         let columnCount = rawRows.map { $0.cells.reduce(0) { $0 + $1.span } }.max() ?? 0
         guard columnCount > 0, columnCount <= maxTableColumns else { return nil }
 

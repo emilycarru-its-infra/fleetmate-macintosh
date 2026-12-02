@@ -290,6 +290,53 @@ final class TdxRichBodyTests: XCTestCase {
         XCTAssertEqual(table.rows[0].cells.map(\.text), ["one", "two"])
     }
 
+    // MARK: - Hardening
+
+    func testHugeOrNegativeListStartFallsBackToOne() {
+        for start in ["9223372036854775807", "-5", "99999999999999999999", "1000001"] {
+            let body = parse("<ol start=\"\(start)\"><li>a</li><li>b</li></ol>")
+            guard case .list(let list) = body.blocks[0] else { return XCTFail("no list") }
+            XCTAssertEqual(list.start, 1, start)
+            XCTAssertEqual(body.plainText, "1. a\n2. b")
+        }
+        guard case .list(let ok) = parse("<ol start=\"0\"><li>a</li></ol>").blocks[0] else { return XCTFail("no list") }
+        XCTAssertEqual(ok.start, 0)
+    }
+
+    func testLongRunsOfUnclosedAngleBracketsStayFast() {
+        let limit = TdxRichBody.maxInputLength
+        let inputs = [
+            String(repeating: "<", count: limit),
+            String(repeating: "<a", count: limit / 2),
+            String(repeating: "<a ", count: limit / 3) + ">",
+            String(repeating: "<a '>", count: limit / 5),
+            String(repeating: "</", count: limit / 2),
+            "<a " + String(repeating: " ", count: limit - 10) + ">",
+        ]
+        for html in inputs {
+            let started = Date()
+            let body = TdxRichBody.parse(html, webRoot: webRoot)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 2.0, "slow input starting \(html.prefix(8))")
+            if let body { _ = body.plainText }
+        }
+    }
+
+    func testFirstRowOfBoldCellsIsAHeader() {
+        guard case .table(let table) = parse("<table><tr><td><strong>Name</strong></td><td><b>Value</b></td></tr><tr><td>a</td><td>1</td></tr></table>").blocks[0] else {
+            return XCTFail("no table")
+        }
+        XCTAssertEqual(table.headerRowCount, 1)
+        XCTAssertTrue(table.rows[0].cells.allSatisfy(\.isHeader))
+        XCTAssertFalse(table.rows[1].isHeader)
+    }
+
+    func testBoldFirstColumnAloneIsNotAHeader() {
+        guard case .table(let table) = parse("<table><tr><td><b>a</b></td><td>1</td></tr><tr><td><b>b</b></td><td>2</td></tr></table>").blocks[0] else {
+            return XCTFail("no table")
+        }
+        XCTAssertEqual(table.headerRowCount, 0)
+    }
+
     // MARK: - Column sizing
 
     func testColumnsKeepTheirIdealWidthWhenThereIsRoom() {

@@ -79,6 +79,13 @@ let package = Package(
             ],
             path: "Sources/FleetMateApp"
         ),
+        // Draws the ticket comment view off-screen to PNG files for a visual
+        // check; does nothing unless RENDER_OUTPUT_DIR is set.
+        .testTarget(
+            name: "FleetMateAppRenderTests",
+            dependencies: ["FleetMateApp", "FleetMateCore"],
+            path: "Tests/FleetMateAppRenderTests"
+        ),
         .testTarget(
             name: "FleetMateTests",
             dependencies: ["FleetMateCore"],

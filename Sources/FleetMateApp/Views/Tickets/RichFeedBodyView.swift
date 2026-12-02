@@ -141,7 +141,7 @@ enum RichText {
             var piece = AttributedString(run.text)
             piece.font = font(for: run.style, base: base, scale: scale, weight: weight, sizeFactor: sizeFactor)
             if run.style.contains(.code) {
-                piece.backgroundColor = Color.primary.opacity(0.10)
+                piece.backgroundColor = Color.primary.opacity(0.13)
             }
             if run.style.contains(.strikethrough) { piece.strikethroughStyle = .single }
             if run.style.contains(.underline) { piece.underlineStyle = .single }
@@ -235,6 +235,7 @@ private struct RichTableView: View {
             let widths = columnWidths()
             ScrollView(.horizontal) {
                 grid(widths)
+                    .fixedSize(horizontal: false, vertical: true)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .padding(1)
@@ -292,6 +293,7 @@ private struct RichTableView: View {
             .foregroundColor(.primary)
             .multilineTextAlignment(Self.textAlignment(cell.alignment))
             .frame(width: width, alignment: Self.frameAlignment(cell.alignment))
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, Self.cellPaddingH)
             .padding(.vertical, Self.cellPaddingV)
             .frame(maxHeight: .infinity, alignment: .topLeading)

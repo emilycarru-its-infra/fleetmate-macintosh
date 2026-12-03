@@ -73,7 +73,8 @@ extension TdxRichBody {
                 audit(inner, mode: mode, inQuote: true, inList: inList, note: note)
             case .table(let table):
                 if mode == .richText {
-                    note("a table")
+                    // A table is carried through untouched as one block.
+                    if inList { note("a table inside a list item") }
                 } else {
                     auditTable(table, note: note)
                 }

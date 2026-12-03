@@ -11,6 +11,9 @@ public struct TdxBodyLine: Equatable, Sendable {
         case heading(Int)
         case code
         case rule
+        /// A block rich text cannot edit (a table), carried through untouched
+        /// in `payload` and shown as one non-editable line.
+        case opaque
     }
 
     public struct ListLevel: Equatable, Sendable {
@@ -27,12 +30,23 @@ public struct TdxBodyLine: Equatable, Sendable {
     public var quoteDepth: Int
     public var list: [ListLevel]
     public var runs: [TdxRichBody.Run]
+    public var payload: TdxRichBody.Block?
 
-    public init(kind: Kind = .paragraph, quoteDepth: Int = 0, list: [ListLevel] = [], runs: [TdxRichBody.Run] = []) {
+    public init(kind: Kind = .paragraph, quoteDepth: Int = 0, list: [ListLevel] = [], runs: [TdxRichBody.Run] = [],
+                payload: TdxRichBody.Block? = nil) {
         self.kind = kind
         self.quoteDepth = quoteDepth
         self.list = list
         self.runs = runs
+        self.payload = payload
+    }
+
+    /// What an opaque line says in the editor.
+    public var summary: String {
+        guard case .table(let table)? = payload else { return "Block that can’t be edited here" }
+        let rows = table.rows.count
+        let columns = table.columnCount
+        return "Table, \(rows) row\(rows == 1 ? "" : "s") by \(columns) column\(columns == 1 ? "" : "s"). Not editable here; kept as it is."
     }
 
     public var text: String { runs.map(\.text).joined() }
@@ -77,7 +91,9 @@ extension TdxRichBody {
                     }
                     appendLines(Array(rest), quote: quote, list: list + [level], to: &out)
                 }
-            case .table, .image:
+            case .table:
+                out.append(TdxBodyLine(kind: .opaque, quoteDepth: quote, list: list, payload: block))
+            case .image:
                 break
             }
         }
@@ -130,6 +146,9 @@ extension TdxRichBody {
                     out.append(.codeBlock(code.joined(separator: "\n")))
                 case .rule:
                     out.append(.rule)
+                    index += 1
+                case .opaque:
+                    if let payload = line.payload { out.append(payload) }
                     index += 1
                 }
             }

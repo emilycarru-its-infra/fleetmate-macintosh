@@ -27,11 +27,49 @@ final class TdxAttributedCodecTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(checked, 20)
     }
 
-    func testTheStatusCommentHoldsATableSoRichTextCannotEditIt() {
-        let body = parse(TdxRichBodyRoundTripTests.statusComment)
-        XCTAssertEqual(body.editingBlockers(for: .richText), ["a table"])
-        XCTAssertNil(body.lines)
-        XCTAssertNil(TdxAttributedCodec.attributedString(for: body, baseSize: 13))
+    func testATableIsCarriedThroughUntouchedWhileTheTextAroundItIsEdited() {
+        let first = parse(TdxRichBodyRoundTripTests.statusComment)
+        XCTAssertEqual(first.editingBlockers(for: .richText), [])
+        let text = NSMutableAttributedString(attributedString: TdxAttributedCodec.attributedString(for: first, baseSize: 13)!)
+        XCTAssertTrue(text.string.contains("Table, 3 rows by 2 columns"))
+        XCTAssertEqual(TdxAttributedCodec.body(from: text), first)
+
+        // Edit the paragraph above the table; the table block must come back identical.
+        let range = (text.string as NSString).range(of: "Status:")
+        TdxAttributedCodec.toggleInline(.italic, in: text, range: range, baseSize: 13)
+        let after = TdxAttributedCodec.body(from: text)
+        guard case .table(let before)? = first.blocks.last, case .table(let kept)? = after.blocks.last else {
+            return XCTFail("the table is missing")
+        }
+        XCTAssertEqual(kept, before)
+        XCTAssertNotEqual(after, first)
+        XCTAssertTrue(after.html.contains("<table>"))
+    }
+
+    func testListAndQuoteCommandsLeaveATableAlone() {
+        let first = parse("<p>a</p><table><tr><th>x</th></tr><tr><td>1</td></tr></table><p>b</p>")
+        let text = NSMutableAttributedString(attributedString: TdxAttributedCodec.attributedString(for: first, baseSize: 13)!)
+        let all = NSRange(location: 0, length: text.length)
+        TdxAttributedCodec.toggleList(ordered: true, in: text, selection: all, baseSize: 13)
+        TdxAttributedCodec.toggleQuote(in: text, selection: all, baseSize: 13)
+        TdxAttributedCodec.setBlock(heading: 2, in: text, selection: all, baseSize: 13)
+        guard case .table(let table)? = TdxAttributedCodec.body(from: text).blocks.compactMap({ block -> TdxRichBody.Block? in
+            if case .table = block { return block }
+            return nil
+        }).first else { return XCTFail("the table is missing") }
+        guard case .table(let original)? = first.blocks.dropFirst().first else { return XCTFail("no table") }
+        XCTAssertEqual(table, original)
+    }
+
+    func testTypingNextToATableUsesAnEmptyLineAboveOrBelow() {
+        let first = parse("<table><tr><th>x</th></tr><tr><td>1</td></tr></table>")
+        let text = NSMutableAttributedString(attributedString: TdxAttributedCodec.attributedString(for: first, baseSize: 13)!)
+        TdxAttributedCodec.insertParagraph(nextToBlockAt: 0, above: true, in: text, baseSize: 13)
+        TdxAttributedCodec.insertParagraph(nextToBlockAt: text.length - 1, above: false, in: text, baseSize: 13)
+        let body = TdxAttributedCodec.body(from: text)
+        XCTAssertEqual(body.blocks.count, 3)
+        XCTAssertEqual(body.blocks.first, .paragraph([]))
+        XCTAssertEqual(body.blocks.last, .paragraph([]))
     }
 
     func testDescriptionShapeRoundTripsThroughAttributedText() {

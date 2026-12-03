@@ -217,7 +217,9 @@ final class TdxRichBodyRoundTripTests: XCTestCase {
         XCTAssertEqual(blockers(#"<p><img src="https://tdx.example.edu/a.png"></p>"#, .richText), ["an image"])
         XCTAssertEqual(blockers("<p><u>under</u></p>", .markdown), ["underlined text"])
         XCTAssertEqual(blockers("<p><u>under</u></p>", .richText), [])
-        XCTAssertEqual(blockers("<table><tr><td>a</td></tr></table>", .richText), ["a table"])
+        XCTAssertEqual(blockers("<table><tr><td>a</td></tr></table>", .richText), [])
+        XCTAssertEqual(blockers("<ul><li>a<table><tr><td>b</td></tr></table></li></ul>", .richText),
+                       ["a list item with more than one paragraph", "a table inside a list item"])
         XCTAssertTrue(blockers("<table><tr><td>a</td></tr><tr><td>b</td></tr></table>", .markdown).contains("a table without exactly one header row"))
         XCTAssertTrue(blockers("<table><tr><th>a</th><td colspan=\"2\">b</td></tr></table>", .markdown).contains("a table cell that spans columns"))
         XCTAssertTrue(blockers("<ul><li>a</li></ul><ul><li>b</li></ul>", .markdown).contains("two lists in a row"))

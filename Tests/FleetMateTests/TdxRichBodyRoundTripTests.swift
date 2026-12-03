@@ -209,6 +209,44 @@ final class TdxRichBodyRoundTripTests: XCTestCase {
         XCTAssertNil(TdxRichBody.parse(markdown: String(repeating: "x", count: TdxRichBody.maxMarkdownLength + 1)))
     }
 
+    func testHostileMarkdownLinesFinishQuicklyAndReadAsText() {
+        let cases: [(String, String)] = [
+            ("link starts", String(repeating: "[a](", count: 100_000)),
+            ("link starts with titles", String(repeating: "[a](b \"", count: 40_000)),
+            ("link destinations in angle brackets", String(repeating: "[a](<", count: 100_000)),
+            ("open brackets", String(repeating: "[", count: 100_000)),
+            ("asterisk line", String(repeating: "*", count: 50_000)),
+            ("emphasis openers", String(repeating: "*a ", count: 50_000)),
+            ("underscore and tilde", String(repeating: "_a ~~b ", count: 20_000)),
+            ("unclosed backticks", String(repeating: "`", count: 100_000)),
+            ("backtick pairs of different lengths", String(repeating: "``a`b", count: 40_000)),
+            ("backticks around links", String(repeating: "`[a](", count: 40_000)),
+            ("autolinks", String(repeating: "<http:a", count: 40_000)),
+        ]
+        for (name, input) in cases {
+            let started = Date()
+            let runs = TdxMarkdownReader.inlineRuns(input)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 2.0, "slow inline: \(name)")
+            XCTAssertFalse(runs.isEmpty, name)
+            let limited = String(input.prefix(TdxRichBody.maxMarkdownLength))
+            let parseStarted = Date()
+            let body = TdxRichBody.parse(markdown: limited)
+            XCTAssertLessThan(Date().timeIntervalSince(parseStarted), 2.0, "slow parse: \(name)")
+            XCTAssertNotNil(body, name)
+        }
+        // A line past a limit is plain text, not half-parsed markup.
+        let stars = TdxMarkdownReader.inlineRuns(String(repeating: "*", count: 50_000))
+        XCTAssertEqual(stars.map(\.text).joined(), String(repeating: "*", count: 50_000))
+        XCTAssertTrue(stars.allSatisfy { $0.style.isEmpty && $0.link == nil })
+        let crowded = TdxMarkdownReader.inlineRuns(String(repeating: "*a ", count: 5_000))
+        XCTAssertTrue(crowded.allSatisfy { $0.style.isEmpty })
+        // Ordinary emphasis and links are unaffected.
+        let normal = TdxMarkdownReader.inlineRuns("a *b* and [c](https://example.org/x) and `d`")
+        XCTAssertTrue(normal.contains(TdxRichBody.Run("b", style: .italic)))
+        XCTAssertTrue(normal.contains(TdxRichBody.Run("c", link: URL(string: "https://example.org/x"))))
+        XCTAssertTrue(normal.contains(TdxRichBody.Run("d", style: .code)))
+    }
+
     // MARK: Blockers
 
     func testBodiesThatEitherModeCannotHoldSayWhy() {

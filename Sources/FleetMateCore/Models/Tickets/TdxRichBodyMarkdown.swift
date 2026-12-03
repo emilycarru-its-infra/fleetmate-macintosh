@@ -639,12 +639,31 @@ enum TdxMarkdownReader {
         c.isPunctuation || c.isSymbol
     }
 
+    /// What one line of inline text may spend looking ahead: link brackets,
+    /// code spans and link destinations share it, so hostile text cannot make
+    /// the scan quadratic. Past it the rest of the line reads as plain text.
+    final class ScanBudget {
+        static let lookAhead = 100_000
+        static let linkScan = 4_000
+        static let maxDelimiters = 2_000
+
+        var remaining = ScanBudget.lookAhead
+        /// Backtick run lengths already known to have no closing run later on.
+        var unclosed: Set<Int> = []
+
+        func spend(_ count: Int = 1) -> Bool {
+            remaining -= count
+            return remaining >= 0
+        }
+    }
+
     /// Runs for inline Markdown text (soft breaks already spaces, hard
     /// breaks the line separator). Not yet whitespace-collapsed or linked:
     /// callers pass the result through `TdxRichBody.finalizeRuns`.
-    static func inlineRuns(_ text: String, depth: Int = 0) -> [Run] {
+    static func inlineRuns(_ text: String, depth: Int = 0, budget: ScanBudget = ScanBudget()) -> [Run] {
         let chars = Array(text)
         var nodes: [Node] = []
+        var delimiterCharacters = 0
         var buffer = ""
         func flush() { if !buffer.isEmpty { nodes.append(.text(buffer)); buffer = "" } }
         var i = 0
@@ -659,7 +678,7 @@ enum TdxMarkdownReader {
                 i += 1
             } else if c == "`" {
                 let run = chars[i...].prefix(while: { $0 == "`" }).count
-                if let close = closingBackticks(chars, from: i + run, count: run) {
+                if let close = closingBackticks(chars, from: i + run, count: run, budget: budget) {
                     flush()
                     var body = String(chars[(i + run)..<close])
                     if body.count >= 2, body.hasPrefix(" "), body.hasSuffix(" "), !body.allSatisfy({ $0 == " " }) {
@@ -684,7 +703,7 @@ enum TdxMarkdownReader {
                     buffer.append(c)
                     i += 1
                 }
-            } else if c == "[", depth < 8, let link = parseLink(chars, from: i, depth: depth) {
+            } else if c == "[", depth < 8, budget.remaining > 0, let link = parseLink(chars, from: i, depth: depth, budget: budget) {
                 flush()
                 nodes.append(link.node)
                 i = link.end
@@ -707,6 +726,7 @@ enum TdxMarkdownReader {
                     canClose = canClose && (after.map { $0.isWhitespace || isPunctuation($0) } ?? true)
                 }
                 flush()
+                delimiterCharacters += run
                 nodes.append(.delimiter(char: c, count: run, canOpen: canOpen, canClose: canClose))
                 i += run
             } else {
@@ -715,6 +735,13 @@ enum TdxMarkdownReader {
             }
         }
         flush()
+        // A line crowded with delimiters is not emphasis; it reads as text.
+        if delimiterCharacters > ScanBudget.maxDelimiters {
+            nodes = nodes.map { node in
+                if case .delimiter(let char, let count, _, _) = node { return .text(String(repeating: char, count: count)) }
+                return node
+            }
+        }
         return assemble(nodes)
     }
 
@@ -724,9 +751,11 @@ enum TdxMarkdownReader {
         return Array(chars[index..<(index + needle.count)]) == needle
     }
 
-    private static func closingBackticks(_ chars: [Character], from: Int, count: Int) -> Int? {
+    private static func closingBackticks(_ chars: [Character], from: Int, count: Int, budget: ScanBudget) -> Int? {
+        if budget.unclosed.contains(count) { return nil }
         var i = from
         while i < chars.count {
+            guard budget.spend() else { return nil }
             if chars[i] == "`" {
                 let run = chars[i...].prefix(while: { $0 == "`" }).count
                 if run == count { return i }
@@ -735,6 +764,8 @@ enum TdxMarkdownReader {
                 i += 1
             }
         }
+        // Nothing closes a run of this length anywhere after here.
+        budget.unclosed.insert(count)
         return nil
     }
 
@@ -753,15 +784,16 @@ enum TdxMarkdownReader {
         return nil
     }
 
-    private static func parseLink(_ chars: [Character], from: Int, depth: Int) -> (node: Node, end: Int)? {
+    private static func parseLink(_ chars: [Character], from: Int, depth: Int, budget: ScanBudget) -> (node: Node, end: Int)? {
         var i = from + 1
         var nesting = 1
         while i < chars.count {
+            guard budget.spend(), i - from <= ScanBudget.linkScan else { return nil }
             let c = chars[i]
             if c == "\\" { i += 2; continue }
             if c == "`" {
                 let run = chars[i...].prefix(while: { $0 == "`" }).count
-                if let close = closingBackticks(chars, from: i + run, count: run) { i = close + run } else { i += run }
+                if let close = closingBackticks(chars, from: i + run, count: run, budget: budget) { i = close + run } else { i += run }
                 continue
             }
             if c == "[" { nesting += 1 }
@@ -774,11 +806,13 @@ enum TdxMarkdownReader {
         guard i < chars.count, chars[i] == "]", i + 1 < chars.count, chars[i + 1] == "(" else { return nil }
         let textEnd = i
         var j = i + 2
+        let destinationStart = j
         while j < chars.count, chars[j] == " " { j += 1 }
         var destination = ""
         if j < chars.count, chars[j] == "<" {
             j += 1
             while j < chars.count, chars[j] != ">", chars[j] != "<" {
+                guard budget.spend(), j - destinationStart <= ScanBudget.linkScan else { return nil }
                 destination.append(chars[j])
                 j += 1
             }
@@ -787,6 +821,7 @@ enum TdxMarkdownReader {
         } else {
             var parens = 0
             while j < chars.count {
+                guard budget.spend(), j - destinationStart <= ScanBudget.linkScan else { return nil }
                 let c = chars[j]
                 if c == "\\", j + 1 < chars.count, isPunctuation(chars[j + 1]) {
                     destination.append(chars[j + 1])
@@ -807,13 +842,17 @@ enum TdxMarkdownReader {
         if j < chars.count, chars[j] == "\"" || chars[j] == "'" {
             let quote = chars[j]
             j += 1
-            while j < chars.count, chars[j] != quote { j += 1 }
+            let titleStart = j
+            while j < chars.count, chars[j] != quote {
+                guard budget.spend(), j - titleStart <= ScanBudget.linkScan else { return nil }
+                j += 1
+            }
             guard j < chars.count else { return nil }
             j += 1
             while j < chars.count, chars[j] == " " { j += 1 }
         }
         guard j < chars.count, chars[j] == ")" else { return nil }
-        let inner = inlineRuns(String(chars[(from + 1)..<textEnd]), depth: depth + 1)
+        let inner = inlineRuns(String(chars[(from + 1)..<textEnd]), depth: depth + 1, budget: budget)
         let url = TdxLinkDetector.linkTarget(destination, webRoot: nil)
         return (.link(runs: inner, url: url), j + 1)
     }

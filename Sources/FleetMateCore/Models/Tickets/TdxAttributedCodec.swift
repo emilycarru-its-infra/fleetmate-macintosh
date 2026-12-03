@@ -240,7 +240,7 @@ public enum TdxAttributedCodec {
         return TdxBodyLine(kind: kind, quoteDepth: quote, list: list, runs: runs)
     }
 
-    private static func parseKind(_ name: String) -> TdxBodyLine.Kind {
+    static func parseKind(_ name: String) -> TdxBodyLine.Kind {
         switch name {
         case "code": return .code
         case "rule": return .rule
@@ -251,7 +251,7 @@ public enum TdxAttributedCodec {
         }
     }
 
-    private static func style(of attributes: [NSAttributedString.Key: Any], in kind: TdxBodyLine.Kind) -> TdxRichBody.Style {
+    static func style(of attributes: [NSAttributedString.Key: Any], in kind: TdxBodyLine.Kind) -> TdxRichBody.Style {
         var style: TdxRichBody.Style = []
         if let font = attributes[.font] as? NSFont {
             let traits = NSFontManager.shared.traits(of: font)
@@ -270,7 +270,7 @@ public enum TdxAttributedCodec {
     }
 
     /// A link target worth keeping: http, https or mailto, never anything else.
-    private static func link(of attributes: [NSAttributedString.Key: Any]) -> URL? {
+    static func link(of attributes: [NSAttributedString.Key: Any]) -> URL? {
         let value = attributes[.link]
         let url = (value as? URL) ?? (value as? String).flatMap { URL(string: $0) }
         guard let url, let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else { return nil }

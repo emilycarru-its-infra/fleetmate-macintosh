@@ -70,13 +70,23 @@ extension TdxAttributedCodec {
         let paragraphs = string.paragraphRange(for: NSRange(location: min(selection.location, string.length),
                                                             length: min(selection.length, string.length - min(selection.location, string.length))))
         var content = paragraphs
-        if content.length > 0, string.character(at: NSMaxRange(content) - 1) == 0x0A { content.length -= 1 }
+        let hadTerminator = content.length > 0 && string.character(at: NSMaxRange(content) - 1) == 0x0A
+        if hadTerminator { content.length -= 1 }
         var lines = lines(from: storage.attributedSubstring(from: content))
         transform(&lines)
-        let replacement = attributedString(for: lines, baseSize: baseSize)
-        storage.replaceCharacters(in: content, with: replacement)
+        let replacement = NSMutableAttributedString(attributedString: attributedString(for: lines, baseSize: baseSize))
+        // The paragraph's terminator is rewritten with the last new line, so
+        // it carries that line's structure and not the old one's.
+        if hadTerminator, let last = lines.last {
+            var attributes = inlineAttributes(TdxRichBody.Run(""), kind: last.kind == .opaque ? .paragraph : last.kind,
+                                              quoted: last.quoteDepth > 0, baseSize: baseSize)
+            attributes.merge(structureAttributes(for: last, baseSize: baseSize)) { _, new in new }
+            replacement.append(NSAttributedString(string: "\n", attributes: attributes))
+        }
+        storage.replaceCharacters(in: hadTerminator ? paragraphs : content, with: replacement)
         refreshMarkers(in: storage, baseSize: baseSize)
-        return NSRange(location: content.location, length: min(replacement.length, max(storage.length - content.location, 0)))
+        let selectable = hadTerminator ? max(replacement.length - (lines.isEmpty ? 0 : 1), 0) : replacement.length
+        return NSRange(location: content.location, length: min(selectable, max(storage.length - content.location, 0)))
     }
 
     /// Make the selected lines a heading of `level`, a code block, or plain

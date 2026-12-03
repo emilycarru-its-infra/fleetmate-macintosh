@@ -203,7 +203,8 @@ private struct TicketTaskDetail: View {
                         Text("Progress is unavailable until its predecessor is complete.").font(.caption).foregroundStyle(.secondary)
                     }
                     Text("Comment")
-                    TextEditor(text: $comments).frame(height: 80).border(.quaternary)
+                    ComposerEditor(draft: $comments, focusRequested: .constant(false), fontStyle: .body,
+                                   accessibilityLabel: "Task comment", height: 100)
                         .disabled(didAttempt)
                     Toggle("Private comment", isOn: $isPrivate).disabled(didAttempt)
                 }
@@ -229,7 +230,7 @@ private struct TicketTaskDetail: View {
     }
 
     private var hasUpdate: Bool {
-        progress != current?.percentComplete || !comments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        progress != current?.percentComplete || !TdxComposerBody.isBlank(draft: comments)
     }
 
     @MainActor private func load() async {
@@ -254,7 +255,8 @@ private struct TicketTaskDetail: View {
             else {
                 try await service.updateTicketTask(ticketId: ticketId, expected: current,
                     update: .init(percentComplete: progress == current.percentComplete ? nil : progress,
-                                  comments: comments, isPrivate: isPrivate))
+                                  comments: TdxComposerBody.html(fromDraft: comments), isPrivate: isPrivate,
+                                  isRichHtml: true))
             }
             dismiss()
         } catch { errorMessage = error.localizedDescription + " Close to refresh before trying again." }

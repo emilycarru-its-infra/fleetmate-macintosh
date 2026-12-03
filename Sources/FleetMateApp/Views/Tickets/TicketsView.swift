@@ -269,6 +269,7 @@ struct TicketsView: View {
     @State private var editStatusId: Int? = nil
     @State private var editPriorityId: Int? = nil
     @State private var editDescription = ""
+    @State private var editedDescriptionHTML: String?
     @State private var editResponsibleGroupId: Int? = nil
     @State private var editServiceId: Int? = nil
     @State private var editFormId: Int? = nil
@@ -2251,20 +2252,24 @@ struct TicketsView: View {
                 if isSavingDescription {
                     ProgressView().controlSize(.small)
                 }
+                let blockedReasons = TicketBodyEditor.unavailableReasons(for: ticket.description ?? "")
                 Button(action: {
                     if isEditingDescription {
                         saveDescriptionOnly(ticket: ticket)
-                    } else {
+                    } else if blockedReasons == nil {
+                        editedDescriptionHTML = nil
                         isEditingDescription = true
-                        descriptionFocused = true
                     }
                 }) {
                     Image(systemName: isEditingDescription ? "checkmark.circle" : "pencil")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
-                .disabled(isSavingDescription)
-                .help(isEditingDescription ? "Save description" : "Edit description")
+                .disabled(isSavingDescription || (!isEditingDescription && blockedReasons != nil))
+                .help(isEditingDescription ? "Save description"
+                      : blockedReasons.map(TicketBodyEditor.notice(for:)) ?? "Edit description")
+                .accessibilityLabel(isEditingDescription ? "Save description" : "Edit description")
+                .accessibilityHint(!isEditingDescription ? (blockedReasons.map(TicketBodyEditor.notice(for:)) ?? "") : "")
 
                 if !isEditingDescription {
                     Button(action: {
@@ -2280,14 +2285,7 @@ struct TicketsView: View {
                 }
             }
             if isEditingDescription {
-                TextEditor(text: $editDescription)
-                    .appFont(.body)
-                    .frame(minHeight: 80, maxHeight: 300)
-                    .focused($descriptionFocused)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.accentColor.opacity(0.5), lineWidth: 1)
-                    )
+                TicketBodyEditor(originalHTML: ticket.description ?? "", editedHTML: $editedDescriptionHTML)
             } else {
                 let text = editDescription.trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty {
@@ -2300,9 +2298,7 @@ struct TicketsView: View {
                         .background(Color.secondary.opacity(0.06))
                         .cornerRadius(6)
                 } else {
-                    Text(text)
-                        .appFont(.body)
-                        .textSelection(.enabled)
+                    FeedBodyView(html: TdxRichBody.html(forDescription: ticket.description ?? ""), isReply: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(8)
                         .background(Color.secondary.opacity(0.06))
@@ -3244,13 +3240,12 @@ struct TicketsView: View {
         populateEditFields(from: ticket)
     }
 
-    /// Save only the description field immediately (called when user clicks Done)
+    /// Save only the description field immediately (called when user clicks Done).
+    /// Nothing is sent while the editor reports no change, so an untouched
+    /// description is never written back.
     private func saveDescriptionOnly(ticket: TdxTicket) {
         guard let ticketId = ticket.id else { return }
-        let trimmedDesc = editDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        let origDesc = Self.decodeHtml(ticket.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard trimmedDesc != origDesc else {
+        guard let htmlDesc = editedDescriptionHTML else {
             isEditingDescription = false
             return
         }
@@ -3259,11 +3254,6 @@ struct TicketsView: View {
             isSavingDescription = true
             defer { isSavingDescription = false }
             do {
-                let htmlDesc = trimmedDesc.isEmpty ? "" : trimmedDesc
-                    .split(separator: "\n", omittingEmptySubsequences: false)
-                    .map { "<p>\($0)</p>" }
-                    .joined()
-
                 let changes: [String: Any] = [
                     "Description": htmlDesc,
                     "IsRichHtml": true
@@ -3272,6 +3262,7 @@ struct TicketsView: View {
                 if let updated = try await appState.tdxService.updateTicket(id: ticketId, updates: changes) {
                     detailedTicket = updated
                     editDescription = Self.decodeHtml(updated.description ?? "")
+                    editedDescriptionHTML = nil
                     isEditingDescription = false
                     ticketChanged(ticketId)
                 } else {
@@ -3829,19 +3820,7 @@ struct TicketsView: View {
 
     /// Strip HTML tags and decode entities for plain-text display
     static func decodeHtml(_ html: String) -> String {
-        var result = html
-        result = result.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
-        result = result.replacingOccurrences(of: "</p>", with: "\n", options: .caseInsensitive)
-        result = result.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        result = result.replacingOccurrences(of: "&nbsp;", with: " ")
-        result = result.replacingOccurrences(of: "&amp;", with: "&")
-        result = result.replacingOccurrences(of: "&lt;", with: "<")
-        result = result.replacingOccurrences(of: "&gt;", with: ">")
-        result = result.replacingOccurrences(of: "&quot;", with: "\"")
-        result = result.replacingOccurrences(of: "&#39;", with: "'")
-        result = result.replacingOccurrences(of: "&apos;", with: "'")
-        result = result.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+        TdxRichBody.plainText(fromHTML: html)
     }
 }
 

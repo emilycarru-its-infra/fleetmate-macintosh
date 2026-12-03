@@ -152,7 +152,7 @@ private struct TicketTaskDetail: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(current.typeLabel).foregroundStyle(.secondary)
                             if let description = current.description, !description.isEmpty {
-                                MarkdownTextView(content: HtmlToMarkdown.convert(description)).textSelection(.enabled)
+                                FeedBodyView(html: TdxRichBody.html(forDescription: description), isReply: false)
                             }
                             Text([current.responsibleGroupName, current.responsibleFullName]
                                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
@@ -174,12 +174,11 @@ private struct TicketTaskDetail: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text([entry.createdFullName, entry.createdDate.map(dateLabel)].compactMap { $0 }.joined(separator: " · "))
                                         .font(.caption).foregroundStyle(.secondary)
-                                    MarkdownTextView(content: HtmlToMarkdown.convert(entry.body ?? "")).textSelection(.enabled)
+                                    FeedBodyView(html: TdxRichBody.html(forDescription: entry.body ?? ""), isReply: false)
                                     ForEach(Array(entry.replyList.enumerated()), id: \.offset) { _, reply in
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(reply.createdFullName ?? "Reply").font(.caption).foregroundStyle(.secondary)
-                                            MarkdownTextView(content: HtmlToMarkdown.convert(reply.body ?? ""))
-                                                .textSelection(.enabled)
+                                            FeedBodyView(html: TdxRichBody.html(forDescription: reply.body ?? ""), isReply: true)
                                         }.padding(.leading, 16)
                                     }
                                     if entry.hasUnloadedReplies, let id = entry.id {
@@ -289,8 +288,7 @@ private struct TicketTaskEditor: View {
 
     @State private var expected: TdxTicketTask?
     @State private var values = TdxTaskValues()
-    @State private var descriptionText = ""
-    @State private var originalDescriptionText = ""
+    @State private var editedDescriptionHTML: String?
     @State private var eligibleTasks: [TdxTicketTask] = []
     @State private var groups: [TdxLookupItem] = []
     @State private var people: [TdxPerson] = []
@@ -317,10 +315,8 @@ private struct TicketTaskEditor: View {
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Description").fontWeight(.medium)
-                        TextEditor(text: $descriptionText)
-                            .multilineTextAlignment(.leading)
-                            .frame(height: 100).border(.quaternary)
-                            .accessibilityLabel("Task description")
+                        TicketBodyEditor(originalHTML: values.description ?? "", editedHTML: $editedDescriptionHTML,
+                                         minHeight: 120, maxHeight: 240)
                     }
                     HStack {
                         Text("Estimated minutes")
@@ -424,8 +420,6 @@ private struct TicketTaskEditor: View {
                 values = current.editableValues
                 personName = current.responsibleFullName.flatMap { $0.isEmpty ? nil : $0 } ?? "Unassigned"
             }
-            descriptionText = HtmlToMarkdown.convert(values.description ?? "")
-            originalDescriptionText = descriptionText
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription; didAttempt = true }
         }
@@ -458,7 +452,8 @@ private struct TicketTaskEditor: View {
 
     @MainActor private func submit() async {
         guard !isSubmitting, !didAttempt else { return }
-        if descriptionText != originalDescriptionText { values.description = descriptionText }
+        // Only an edited description is sent; an untouched one keeps its HTML.
+        if let edited = editedDescriptionHTML { values.description = edited }
         do { try values.validate() }
         catch { errorMessage = error.localizedDescription; return }
         isSubmitting = true

@@ -64,6 +64,7 @@ struct FleetMateCommands: Commands {
     /// Forward and Find act on it.
     @FocusedValue(\.runDetailModel) private var runDetail
     @Environment(\.openWindow) private var openWindow
+    @ObservedObject private var editorFocus = TicketEditorFocus.shared
     @AppStorage(AppFontScale.storageKey) private var fontScale: Double = AppFontScale.default
     @AppStorage(DiffLayout.storageKey) private var diffLayout: DiffLayout = .split
 
@@ -85,6 +86,7 @@ struct FleetMateCommands: Commands {
 
     var body: some Commands {
         RunDetailCommands(navigation: false)
+        TicketFormatCommands()
         CommandGroup(after: .appSettings) {
             Button("Sign In to TeamDynamix…") { appState.signInToTdxInteractively() }
                 .disabled(!appState.config.isTdxConfigured)
@@ -117,8 +119,14 @@ struct FleetMateCommands: Commands {
             }
                 .keyboardShortcut("f", modifiers: .command)
                 .disabled(!hasSearchField && runDetail?.selection == nil)
-            Button("Search Everything") { appState.globalSearchFocusRequest += 1 }
-                .keyboardShortcut("k", modifiers: .command)
+            // Command-K is Link while a rich text editor has the keyboard, so
+            // Search Everything gives it up for that time.
+            if editorFocus.richActive {
+                Button("Search Everything") { appState.globalSearchFocusRequest += 1 }
+            } else {
+                Button("Search Everything") { appState.globalSearchFocusRequest += 1 }
+                    .keyboardShortcut("k", modifiers: .command)
+            }
         }
 
         if !AppEdition.current.isTicketsOnly {

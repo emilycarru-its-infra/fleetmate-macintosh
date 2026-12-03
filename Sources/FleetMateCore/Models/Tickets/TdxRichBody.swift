@@ -290,7 +290,7 @@ public struct TdxRichBody: Equatable, Sendable {
         }.joined()
     }
 
-    fileprivate static let hardBreak: Character = "\u{2028}"
+    static let hardBreak: Character = "\u{2028}"
 }
 
 // MARK: - DOM
@@ -822,8 +822,38 @@ private enum BlockWalker {
                 }
             }
         }
+        return canonicalRuns(linked)
+    }
+
+    /// Runs in their one canonical form: whitespace at the edge of a styled
+    /// or linked run sits outside it as plain text (Markdown cannot style a
+    /// space, and a space inside a link underlines it), empty runs are gone
+    /// and neighbours with the same style and link are merged.
+    static func canonicalRuns(_ runs: [Run]) -> [Run] {
+        func isEdge(_ c: Character) -> Bool { c == " " || c == "\n" }
+        var split: [Run] = []
+        for run in runs where !run.text.isEmpty {
+            if run.style.isEmpty, run.link == nil {
+                split.append(run)
+                continue
+            }
+            let leading = String(run.text.prefix(while: isEdge))
+            if leading.count == run.text.count {
+                split.append(Run(run.text))
+                continue
+            }
+            var core = String(run.text.dropFirst(leading.count))
+            var trailing = ""
+            while let last = core.last, isEdge(last) {
+                trailing.insert(last, at: trailing.startIndex)
+                core.removeLast()
+            }
+            if !leading.isEmpty { split.append(Run(leading)) }
+            split.append(Run(core, style: run.style, link: run.link))
+            if !trailing.isEmpty { split.append(Run(trailing)) }
+        }
         var merged: [Run] = []
-        for run in linked {
+        for run in split {
             if let last = merged.last, last.style == run.style, last.link == run.link {
                 merged[merged.count - 1].text += run.text
             } else {
@@ -1035,4 +1065,9 @@ public enum TdxTableColumnSizer {
         let flex = wantTotal - minTotal
         return zip(mins, wants).map { $0 + ($1 - $0) * room / flex }
     }
+}
+
+extension TdxRichBody {
+    /// Collapse whitespace, link bare addresses and put runs in canonical form.
+    static func finalizeRuns(_ runs: [Run]) -> [Run] { BlockWalker.finalize(runs) }
 }

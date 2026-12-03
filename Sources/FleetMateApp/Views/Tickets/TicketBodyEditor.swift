@@ -76,7 +76,7 @@ struct TicketBodyEditor: View {
                 if let notice {
                     Label(notice, systemImage: "info.circle")
                         .appFont(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel(notice)
                 }

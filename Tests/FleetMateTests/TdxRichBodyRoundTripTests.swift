@@ -123,6 +123,12 @@ final class TdxRichBodyRoundTripTests: XCTestCase {
         }
     }
 
+    func testMarkdownWritesPlainAddressesWithoutBrackets() {
+        let body = parse("<p>Visit https://example.org/help_page or write someone@example.org today</p><p><a href=\"https://example.org/x\">https://example.org/x</a>.</p>")
+        XCTAssertEqual(body.markdown, "Visit https://example.org/help\\_page or write someone@example.org today\n\n[https://example.org/x](https://example.org/x).")
+        XCTAssertEqual(TdxRichBody.parse(markdown: body.markdown), body)
+    }
+
     func testMarkdownReadsCommonHandWrittenSyntax() {
         let source = """
         # Title

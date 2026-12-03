@@ -105,12 +105,14 @@ public enum TdxAttributedCodec {
             rest = marker + listIndent
             style.tabStops = [NSTextTab(textAlignment: .left, location: rest)]
             style.defaultTabInterval = listIndent
-            style.paragraphSpacing = 2
+            style.paragraphSpacing = 1
+            style.paragraphSpacingBefore = 1
         } else {
-            style.paragraphSpacing = (baseSize * 0.55).rounded()
+            style.paragraphSpacing = (baseSize * 0.3).rounded()
+            style.paragraphSpacingBefore = (baseSize * 0.3).rounded()
         }
         if case .heading = line.kind {
-            style.paragraphSpacingBefore = (baseSize * 0.4).rounded()
+            style.paragraphSpacingBefore = (baseSize * 0.5).rounded()
         }
         if line.kind == .rule { style.alignment = .center }
         style.firstLineHeadIndent = firstLine

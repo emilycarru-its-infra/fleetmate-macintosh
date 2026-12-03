@@ -154,7 +154,7 @@ enum TdxMarkdownWriter {
             }
         }
 
-        for run in runs {
+        for (index, run) in runs.enumerated() {
             let target = emphasis(of: run.style)
             var common = 0
             while common < open.count, common < target.count, open[common] == target[common] { common += 1 }
@@ -165,6 +165,7 @@ enum TdxMarkdownWriter {
                 open.append(emphasis)
                 lastWasCloser = false
             }
+            let neighbours = (index > 0 ? runs[index - 1].text.last : nil, index + 1 < runs.count ? runs[index + 1].text.first : nil)
             let segments = run.text.components(separatedBy: "\n")
             for (index, segment) in segments.enumerated() {
                 if index > 0 {
@@ -172,7 +173,8 @@ enum TdxMarkdownWriter {
                     atLineStart = true
                 }
                 guard !segment.isEmpty else { continue }
-                out += piece(segment, run: run, atLineStart: atLineStart, inTable: inTable)
+                out += piece(segment, run: run, atLineStart: atLineStart, inTable: inTable,
+                             bareAllowed: segments.count == 1 && isBoundary(neighbours.0) && isBoundary(neighbours.1))
                 atLineStart = false
                 lastWasCloser = false
             }
@@ -181,7 +183,21 @@ enum TdxMarkdownWriter {
         return out
     }
 
-    private static func piece(_ text: String, run: Run, atLineStart: Bool, inTable: Bool) -> String {
+    /// A character that cannot run on into a bare address: a space, a line
+    /// break, or nothing at all.
+    private static func isBoundary(_ c: Character?) -> Bool {
+        guard let c else { return true }
+        return c == " " || c == "\n"
+    }
+
+    private static func piece(_ text: String, run: Run, atLineStart: Bool, inTable: Bool, bareAllowed: Bool) -> String {
+        // An address that reads back as the same link needs no brackets.
+        if bareAllowed, run.style.isEmpty, let link = run.link, let href = TdxHTMLWriter.safeLink(link), href == text || href == "mailto:" + text {
+            let detected = TdxLinkDetector.runs(in: text)
+            if detected.count == 1, detected[0].link == link {
+                return escape(text, atLineStart: atLineStart, inTable: inTable)
+            }
+        }
         var content: String
         if run.style.contains(.code) {
             content = codeSpan(text, inTable: inTable)

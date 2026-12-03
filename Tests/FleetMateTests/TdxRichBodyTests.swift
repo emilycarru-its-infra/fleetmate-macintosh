@@ -401,6 +401,45 @@ final class TdxRichBodyTests: XCTestCase {
         XCTAssertEqual(TdxRichBody.html(forDescription: "<p>Already html</p>"), "<p>Already html</p>")
     }
 
+    // MARK: - Safe to edit as plain text
+
+    func testPlainParagraphsAndLineBreaksAreEditable() {
+        XCTAssertEqual(TdxRichBody.plainEditText(fromHTML: "<p>One</p><p>Two &amp; three</p>"), "One\nTwo & three")
+        XCTAssertEqual(TdxRichBody.plainEditText(fromHTML: "<div>Kind regards,<br>Sample Person</div>"), "Kind regards,\nSample Person")
+        XCTAssertEqual(TdxRichBody.plainEditText(fromHTML: ""), "")
+        XCTAssertEqual(TdxRichBody.plainEditText(fromHTML: "<p>See https://help.example.org/x and mail someone@example.org</p>"),
+                       "See https://help.example.org/x and mail someone@example.org")
+    }
+
+    func testAnyFormattingBlocksPlainEditing() {
+        let formatted = [
+            "<p>a <strong>b</strong></p>", "<p><em>a</em></p>", "<p><code>a</code></p>", "<p><s>a</s></p>",
+            "<h2>Title</h2>", "<ul><li>a</li></ul>", "<ol><li>a</li></ol>", "<blockquote>a</blockquote>",
+            "<pre>a</pre>", "<hr>", "<table><tr><td>a</td></tr></table>",
+            #"<p><img src="https://tdx.example.edu/a.png"></p>"#,
+            #"<p><a href="https://docs.example.org/guide">the guide</a></p>"#,
+            "<p>a</p><ul><li>b</li></ul>",
+        ]
+        for html in formatted {
+            XCTAssertNil(TdxRichBody.plainEditText(fromHTML: html), html)
+        }
+        XCTAssertNil(TdxRichBody.plainEditText(fromHTML: String(repeating: "<div>", count: 200)))
+    }
+
+    func testPlainEditingRoundTripsWithoutDroppingBlankLines() {
+        let html = "<p>First</p><p><br></p><p><br></p><p>Second &lt;b&gt; &amp; more</p><p>Third</p>"
+        let text = try! XCTUnwrap(TdxRichBody.plainEditText(fromHTML: html))
+        XCTAssertEqual(text, "First\n\n\nSecond <b> & more\nThird")
+        XCTAssertEqual(TdxRichBody.html(fromPlainEdit: text), html)
+        XCTAssertEqual(TdxRichBody.plainEditText(fromHTML: "<p>A</p><p></p><p>&nbsp;</p><div><br></div><p>B</p>"), "A\n\n\n\nB")
+    }
+
+    func testPlainEditingEscapesWhatWasTyped() {
+        XCTAssertEqual(TdxRichBody.html(fromPlainEdit: "a < b && c > d"), "<p>a &lt; b &amp;&amp; c &gt; d</p>")
+        XCTAssertEqual(TdxRichBody.html(fromPlainEdit: "  \n "), "")
+        XCTAssertEqual(TdxRichBody.html(fromPlainEdit: "<script>alert(1)</script>"), "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>")
+    }
+
     // MARK: - Column sizing
 
     func testColumnsKeepTheirIdealWidthWhenThereIsRoom() {

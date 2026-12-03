@@ -249,6 +249,47 @@ public struct TdxRichBody: Equatable, Sendable {
             .replacingOccurrences(of: "\n", with: "<br>")
     }
 
+    // MARK: - Editing as plain text
+
+    /// The body as text for a plain editing box, or nil when saving that text
+    /// would remove formatting: anything beyond paragraphs, blank lines and
+    /// line breaks (bold, italic, code, strikethrough, headings, lists,
+    /// quotes, tables, rules, images, or a link whose text is not its
+    /// address). Paragraphs are one line each and a blank paragraph is a
+    /// blank line, so `html(fromPlainEdit:)` writes back what was read.
+    public static func plainEditText(fromHTML html: String) -> String? {
+        guard let body = parse(html, webRoot: nil) else { return nil }
+        var lines: [String] = []
+        for block in body.blocks {
+            guard case .paragraph(let runs) = block, runs.allSatisfy(isPlainRun) else { return nil }
+            lines.append(runs.map(\.text).joined())
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// A link the detector would make from the text alone is plain text.
+    private static func isPlainRun(_ run: Run) -> Bool {
+        guard run.style.isEmpty else { return false }
+        guard let link = run.link else { return true }
+        let detected = TdxLinkDetector.runs(in: run.text)
+        return detected.count == 1 && detected[0].link == link
+    }
+
+    /// Text from a plain editing box as HTML: one `<p>` per line, a blank
+    /// line as `<p><br></p>`, with `&`, `<` and `>` escaped.
+    public static func html(fromPlainEdit text: String) -> String {
+        let trimmed = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return trimmed.components(separatedBy: "\n").map { line in
+            let escaped = line
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+            return escaped.trimmingCharacters(in: .whitespaces).isEmpty ? "<p><br></p>" : "<p>\(escaped)</p>"
+        }.joined()
+    }
+
     fileprivate static let hardBreak: Character = "\u{2028}"
 }
 
@@ -578,13 +619,35 @@ private enum BlockWalker {
                 }
             case _ where blockContainers.contains(tag):
                 flush(&pending, into: &out)
+                let before = out.count
                 walk(node.children, style: style, link: link, context: context, out: &out, pending: &pending)
                 flush(&pending, into: &out)
+                // A paragraph holding only a line break is a deliberate blank line.
+                if out.count == before, isBlankLine(node) { out.append(.paragraph([])) }
             default:
                 // An unknown tag shows only its text.
                 walk(node.children, style: style, link: link, context: context, out: &out, pending: &pending)
             }
         }
+    }
+
+    /// A `<p>` that is empty or holds only whitespace, non-breaking spaces and
+    /// line breaks, or a `<div>` that holds a line break or non-breaking
+    /// space and nothing else. Editors write these for a blank line.
+    static func isBlankLine(_ node: Node) -> Bool {
+        guard node.tag == "p" || node.tag == "div" else { return false }
+        var sawBreak = false
+        for child in node.children {
+            if child.isText {
+                guard child.text.allSatisfy({ isCollapsible($0) || $0 == "\u{00A0}" }) else { return false }
+                if child.text.contains("\u{00A0}") { sawBreak = true }
+            } else if child.tag == "br" {
+                sawBreak = true
+            } else {
+                return false
+            }
+        }
+        return node.tag == "p" || sawBreak
     }
 
     static func flush(_ pending: inout [Run], into out: inout [Block]) {

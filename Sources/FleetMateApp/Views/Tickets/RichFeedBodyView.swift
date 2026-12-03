@@ -58,6 +58,8 @@ private struct RichBlockView: View {
 
     var body: some View {
         switch block {
+        case .paragraph(let runs) where runs.isEmpty:
+            Color.clear.frame(height: 6).accessibilityHidden(true)
         case .paragraph(let runs):
             Text(RichText.attributed(runs, base: style.base, scale: scale))
                 .foregroundColor(.primary)

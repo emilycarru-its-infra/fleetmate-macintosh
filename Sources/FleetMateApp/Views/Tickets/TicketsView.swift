@@ -2251,10 +2251,12 @@ struct TicketsView: View {
                 if isSavingDescription {
                     ProgressView().controlSize(.small)
                 }
+                let plainEditable = TdxRichBody.plainEditText(fromHTML: ticket.description ?? "") != nil
                 Button(action: {
                     if isEditingDescription {
                         saveDescriptionOnly(ticket: ticket)
-                    } else {
+                    } else if let text = TdxRichBody.plainEditText(fromHTML: ticket.description ?? "") {
+                        editDescription = text
                         isEditingDescription = true
                         descriptionFocused = true
                     }
@@ -2263,8 +2265,11 @@ struct TicketsView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
-                .disabled(isSavingDescription)
-                .help(isEditingDescription ? "Save description" : "Edit description")
+                .disabled(isSavingDescription || (!isEditingDescription && !plainEditable))
+                .help(isEditingDescription ? "Save description"
+                      : plainEditable ? "Edit description" : Self.formattedDescriptionNotice)
+                .accessibilityLabel(isEditingDescription ? "Save description" : "Edit description")
+                .accessibilityHint(!isEditingDescription && !plainEditable ? Self.formattedDescriptionNotice : "")
 
                 if !isEditingDescription {
                     Button(action: {
@@ -3242,11 +3247,19 @@ struct TicketsView: View {
         populateEditFields(from: ticket)
     }
 
+    static let formattedDescriptionNotice = "This description has formatting. Editing it here would remove it."
+
     /// Save only the description field immediately (called when user clicks Done)
     private func saveDescriptionOnly(ticket: TdxTicket) {
         guard let ticketId = ticket.id else { return }
         let trimmedDesc = editDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        let origDesc = Self.decodeHtml(ticket.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // A formatted description is never editable here, so nothing can
+        // save over it.
+        guard let original = TdxRichBody.plainEditText(fromHTML: ticket.description ?? "") else {
+            isEditingDescription = false
+            return
+        }
+        let origDesc = original.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard trimmedDesc != origDesc else {
             isEditingDescription = false
@@ -3257,20 +3270,7 @@ struct TicketsView: View {
             isSavingDescription = true
             defer { isSavingDescription = false }
             do {
-                // The editing box shows paragraphs separated by blank lines;
-                // each line becomes one paragraph, so the blank lines are not
-                // saved as empty paragraphs. Text is escaped so a "<" typed
-                // or decoded from the original stays text.
-                let htmlDesc = trimmedDesc
-                    .split(separator: "\n", omittingEmptySubsequences: true)
-                    .map { line in
-                        let escaped = String(line)
-                            .replacingOccurrences(of: "&", with: "&amp;")
-                            .replacingOccurrences(of: "<", with: "&lt;")
-                            .replacingOccurrences(of: ">", with: "&gt;")
-                        return "<p>\(escaped)</p>"
-                    }
-                    .joined()
+                let htmlDesc = TdxRichBody.html(fromPlainEdit: trimmedDesc)
 
                 let changes: [String: Any] = [
                     "Description": htmlDesc,

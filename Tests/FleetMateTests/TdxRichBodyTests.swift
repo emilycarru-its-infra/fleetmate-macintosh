@@ -94,7 +94,8 @@ final class TdxRichBodyTests: XCTestCase {
     func testStylesCombineAndNest() {
         let body = parse("<p><b>bold <i>and italic</i></b> <del><code>gone</code></del></p>")
         XCTAssertEqual(body.blocks, [.paragraph([
-            Run("bold ", style: .bold),
+            Run("bold", style: .bold),
+            Run(" "),
             Run("and italic", style: [.bold, .italic]),
             Run(" "),
             Run("gone", style: [.strikethrough, .code]),

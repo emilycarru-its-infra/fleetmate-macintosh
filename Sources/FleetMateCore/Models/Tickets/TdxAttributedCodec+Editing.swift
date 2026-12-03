@@ -211,4 +211,66 @@ extension TdxAttributedCodec {
         attributes.merge(structureAttributes(for: line, baseSize: baseSize)) { _, new in new }
         return attributes
     }
+
+    /// Typing attributes after toggling `style`, for a caret with no
+    /// selection: the next characters typed get it, or lose it.
+    public static func togglingTypingAttributes(_ attributes: [NSAttributedString.Key: Any],
+                                                style toggled: TdxRichBody.Style,
+                                                baseSize: CGFloat) -> [NSAttributedString.Key: Any] {
+        let kind = parseKind((attributes[blockKey] as? String) ?? "p")
+        var style = Self.style(of: attributes, in: kind)
+        if style.contains(toggled) { style.remove(toggled) } else { style.insert(toggled) }
+        var result = attributes
+        let inline = inlineAttributes(TdxRichBody.Run("", style: style, link: nil), kind: kind,
+                                      quoted: (attributes[quoteKey] as? Int ?? 0) > 0, baseSize: baseSize)
+        for key in [NSAttributedString.Key.underlineStyle, .strikethroughStyle, .backgroundColor, .link] { result[key] = nil }
+        result.merge(inline) { _, new in new }
+        return result
+    }
+
+    /// Runs as text that takes the structure of the paragraph being typed in
+    /// (`typing`), for pasting a phrase into a line.
+    public static func inlineString(for runs: [TdxRichBody.Run], continuing typing: [NSAttributedString.Key: Any],
+                                    baseSize: CGFloat) -> NSAttributedString {
+        let kind = parseKind((typing[blockKey] as? String) ?? "p")
+        let quoted = (typing[quoteKey] as? Int ?? 0) > 0
+        let result = NSMutableAttributedString()
+        for run in runs {
+            var attributes = inlineAttributes(run, kind: kind, quoted: quoted, baseSize: baseSize)
+            for key in [blockKey, quoteKey, listKey, NSAttributedString.Key.paragraphStyle] { attributes[key] = typing[key] }
+            result.append(NSAttributedString(string: run.text.replacingOccurrences(of: "\n", with: String(lineBreak)),
+                                             attributes: attributes))
+        }
+        return result
+    }
+}
+
+extension TdxRichBody {
+
+    /// The body with what rich text cannot hold turned into text it can:
+    /// each table row becomes a paragraph of its cells, and images are
+    /// dropped. For content pasted from other apps.
+    public func flattenedForRichText() -> TdxRichBody {
+        func flatten(_ blocks: [Block]) -> [Block] {
+            blocks.flatMap { block -> [Block] in
+                switch block {
+                case .table(let table):
+                    return table.rows.map { row in
+                        .paragraph(TdxRichBody.finalizeRuns(row.cells.flatMap { cell in
+                            cell.runs + [Run("  ")]
+                        }))
+                    }
+                case .image:
+                    return []
+                case .quote(let inner):
+                    return [.quote(flatten(inner))]
+                case .list(let list):
+                    return [.list(List(ordered: list.ordered, start: list.start, items: list.items.map(flatten)))]
+                default:
+                    return [block]
+                }
+            }
+        }
+        return TdxRichBody(blocks: flatten(blocks))
+    }
 }

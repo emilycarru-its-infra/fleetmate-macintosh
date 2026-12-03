@@ -288,9 +288,7 @@ private struct TicketTaskEditor: View {
 
     @State private var expected: TdxTicketTask?
     @State private var values = TdxTaskValues()
-    @State private var descriptionText = ""
-    @State private var originalDescriptionText = ""
-    @State private var descriptionEditable = true
+    @State private var editedDescriptionHTML: String?
     @State private var eligibleTasks: [TdxTicketTask] = []
     @State private var groups: [TdxLookupItem] = []
     @State private var people: [TdxPerson] = []
@@ -317,20 +315,8 @@ private struct TicketTaskEditor: View {
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Description").fontWeight(.medium)
-                        if descriptionEditable {
-                            TextEditor(text: $descriptionText)
-                                .multilineTextAlignment(.leading)
-                                .frame(height: 100).border(.quaternary)
-                                .accessibilityLabel("Task description")
-                        } else {
-                            Text("This description has formatting. Editing it here would remove it, so it is kept as it is.")
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(8)
-                                .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                                .accessibilityLabel("Task description")
-                                .accessibilityValue("Has formatting and cannot be edited here")
-                        }
+                        TicketBodyEditor(originalHTML: values.description ?? "", editedHTML: $editedDescriptionHTML,
+                                         minHeight: 120, maxHeight: 240)
                     }
                     HStack {
                         Text("Estimated minutes")
@@ -434,13 +420,6 @@ private struct TicketTaskEditor: View {
                 values = current.editableValues
                 personName = current.responsibleFullName.flatMap { $0.isEmpty ? nil : $0 } ?? "Unassigned"
             }
-            if let plain = TdxRichBody.plainEditText(fromHTML: values.description ?? "") {
-                descriptionText = plain
-            } else {
-                descriptionEditable = false
-                descriptionText = ""
-            }
-            originalDescriptionText = descriptionText
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription; didAttempt = true }
         }
@@ -473,9 +452,8 @@ private struct TicketTaskEditor: View {
 
     @MainActor private func submit() async {
         guard !isSubmitting, !didAttempt else { return }
-        if descriptionEditable, descriptionText != originalDescriptionText {
-            values.description = TdxRichBody.html(fromPlainEdit: descriptionText)
-        }
+        // Only an edited description is sent; an untouched one keeps its HTML.
+        if let edited = editedDescriptionHTML { values.description = edited }
         do { try values.validate() }
         catch { errorMessage = error.localizedDescription; return }
         isSubmitting = true

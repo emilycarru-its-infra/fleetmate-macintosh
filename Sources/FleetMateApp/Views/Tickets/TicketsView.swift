@@ -269,6 +269,7 @@ struct TicketsView: View {
     @State private var editStatusId: Int? = nil
     @State private var editPriorityId: Int? = nil
     @State private var editDescription = ""
+    @State private var editedDescriptionHTML: String?
     @State private var editResponsibleGroupId: Int? = nil
     @State private var editServiceId: Int? = nil
     @State private var editFormId: Int? = nil
@@ -2251,25 +2252,24 @@ struct TicketsView: View {
                 if isSavingDescription {
                     ProgressView().controlSize(.small)
                 }
-                let plainEditable = TdxRichBody.plainEditText(fromHTML: ticket.description ?? "") != nil
+                let blockedReasons = TicketBodyEditor.unavailableReasons(for: ticket.description ?? "")
                 Button(action: {
                     if isEditingDescription {
                         saveDescriptionOnly(ticket: ticket)
-                    } else if let text = TdxRichBody.plainEditText(fromHTML: ticket.description ?? "") {
-                        editDescription = text
+                    } else if blockedReasons == nil {
+                        editedDescriptionHTML = nil
                         isEditingDescription = true
-                        descriptionFocused = true
                     }
                 }) {
                     Image(systemName: isEditingDescription ? "checkmark.circle" : "pencil")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
-                .disabled(isSavingDescription || (!isEditingDescription && !plainEditable))
+                .disabled(isSavingDescription || (!isEditingDescription && blockedReasons != nil))
                 .help(isEditingDescription ? "Save description"
-                      : plainEditable ? "Edit description" : Self.formattedDescriptionNotice)
+                      : blockedReasons.map(TicketBodyEditor.notice(for:)) ?? "Edit description")
                 .accessibilityLabel(isEditingDescription ? "Save description" : "Edit description")
-                .accessibilityHint(!isEditingDescription && !plainEditable ? Self.formattedDescriptionNotice : "")
+                .accessibilityHint(!isEditingDescription ? (blockedReasons.map(TicketBodyEditor.notice(for:)) ?? "") : "")
 
                 if !isEditingDescription {
                     Button(action: {
@@ -2285,14 +2285,7 @@ struct TicketsView: View {
                 }
             }
             if isEditingDescription {
-                TextEditor(text: $editDescription)
-                    .appFont(.body)
-                    .frame(minHeight: 80, maxHeight: 300)
-                    .focused($descriptionFocused)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.accentColor.opacity(0.5), lineWidth: 1)
-                    )
+                TicketBodyEditor(originalHTML: ticket.description ?? "", editedHTML: $editedDescriptionHTML)
             } else {
                 let text = editDescription.trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty {
@@ -3247,21 +3240,12 @@ struct TicketsView: View {
         populateEditFields(from: ticket)
     }
 
-    static let formattedDescriptionNotice = "This description has formatting. Editing it here would remove it."
-
-    /// Save only the description field immediately (called when user clicks Done)
+    /// Save only the description field immediately (called when user clicks Done).
+    /// Nothing is sent while the editor reports no change, so an untouched
+    /// description is never written back.
     private func saveDescriptionOnly(ticket: TdxTicket) {
         guard let ticketId = ticket.id else { return }
-        let trimmedDesc = editDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        // A formatted description is never editable here, so nothing can
-        // save over it.
-        guard let original = TdxRichBody.plainEditText(fromHTML: ticket.description ?? "") else {
-            isEditingDescription = false
-            return
-        }
-        let origDesc = original.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard trimmedDesc != origDesc else {
+        guard let htmlDesc = editedDescriptionHTML else {
             isEditingDescription = false
             return
         }
@@ -3270,8 +3254,6 @@ struct TicketsView: View {
             isSavingDescription = true
             defer { isSavingDescription = false }
             do {
-                let htmlDesc = TdxRichBody.html(fromPlainEdit: trimmedDesc)
-
                 let changes: [String: Any] = [
                     "Description": htmlDesc,
                     "IsRichHtml": true
@@ -3280,6 +3262,7 @@ struct TicketsView: View {
                 if let updated = try await appState.tdxService.updateTicket(id: ticketId, updates: changes) {
                     detailedTicket = updated
                     editDescription = Self.decodeHtml(updated.description ?? "")
+                    editedDescriptionHTML = nil
                     isEditingDescription = false
                     ticketChanged(ticketId)
                 } else {

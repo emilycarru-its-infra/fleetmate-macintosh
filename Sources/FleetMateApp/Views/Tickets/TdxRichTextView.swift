@@ -18,6 +18,10 @@ final class TdxRichTextView: NSTextView {
 
     var baseSize: CGFloat = 13
     var onUserChange: (() -> Void)?
+    /// Files and images pasted or dropped become attachments of the comment
+    /// being written, as they do in a plain comment box.
+    var onAttach: (([PendingCommentAttachment]) -> Void)?
+    var onDropTargeted: ((Bool) -> Void)?
 
     // MARK: Focus
 
@@ -174,6 +178,41 @@ final class TdxRichTextView: NSTextView {
         }
     }
 
+    // MARK: Blocks that cannot be edited
+
+    /// The text of a block that is kept untouched (a table) may not be typed
+    /// into or partly deleted; selecting the whole block and deleting it is
+    /// the one way to remove it.
+    override func shouldChangeText(in range: NSRange, replacementString: String?) -> Bool {
+        if conflictsWithKeptBlock(range) {
+            NSSound.beep()
+            return false
+        }
+        return super.shouldChangeText(in: range, replacementString: replacementString)
+    }
+
+    private func conflictsWithKeptBlock(_ range: NSRange) -> Bool {
+        guard let storage = textStorage, storage.length > 0 else { return false }
+        let string = storage.string as NSString
+        let clamped = NSIntersectionRange(range, NSRange(location: 0, length: string.length))
+        let touched = string.paragraphRange(for: NSRange(location: min(range.location, string.length), length: clamped.length))
+        var conflict = false
+        storage.enumerateAttribute(NSAttributedString.Key("tdx.opaque"), in: touched, options: []) { value, run, stop in
+            guard value != nil else { return }
+            let paragraph = string.paragraphRange(for: NSRange(location: run.location, length: 0))
+            let content = NSRange(location: paragraph.location,
+                                  length: paragraph.length - (paragraph.length > 0 && string.character(at: NSMaxRange(paragraph) - 1) == 0x0A ? 1 : 0))
+            let covers = range.location <= paragraph.location && NSMaxRange(range) >= NSMaxRange(paragraph)
+            let inserts = range.length == 0 && range.location >= content.location && range.location <= NSMaxRange(content)
+            let overlaps = NSIntersectionRange(range, paragraph).length > 0
+            if !covers && (inserts || overlaps) {
+                conflict = true
+                stop.pointee = true
+            }
+        }
+        return conflict
+    }
+
     // MARK: Keys
 
     private var paragraphInfo: TdxAttributedCodec.ParagraphInfo? {
@@ -184,6 +223,18 @@ final class TdxRichTextView: NSTextView {
     override func insertNewline(_ sender: Any?) {
         guard selectedRange().length == 0, let info = paragraphInfo, let storage = textStorage else {
             super.insertNewline(sender)
+            return
+        }
+        if info.kind == .opaque {
+            // Next to a block that cannot be typed into, Return opens an empty
+            // line above it (at its start) or below it.
+            let above = selectedRange().location <= info.range.location
+            edit(above ? "New Line Above" : "New Line Below") { work, _ in
+                let range = TdxAttributedCodec.insertParagraph(nextToBlockAt: info.range.location, above: above,
+                                                               in: work, baseSize: self.baseSize)
+                let blank = above ? range.location : max(NSMaxRange(range) - 0, 0)
+                return NSRange(location: min(blank, work.length), length: 0)
+            }
             return
         }
         if !info.list.isEmpty {
@@ -252,10 +303,71 @@ final class TdxRichTextView: NSTextView {
         super.deleteBackward(sender)
     }
 
+    // MARK: Files and images
+
+    override func paste(_ sender: Any?) {
+        let found = CommentPasteboard.attachments(from: .general)
+        if !found.isEmpty, let onAttach {
+            onAttach(found)
+        } else {
+            super.paste(sender)
+        }
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), onAttach != nil,
+           !CommentPasteboard.fileURLs(from: .general).isEmpty || CommentPasteboard.hasImage(.general) {
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    private func carriesAttachments(_ info: NSDraggingInfo) -> Bool {
+        guard onAttach != nil else { return false }
+        let pasteboard = info.draggingPasteboard
+        return !CommentPasteboard.fileURLs(from: pasteboard).isEmpty
+            || (pasteboard.string(forType: .string) == nil && CommentPasteboard.hasImage(pasteboard))
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard carriesAttachments(sender) else { return super.draggingEntered(sender) }
+        onDropTargeted?(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        carriesAttachments(sender) ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        onDropTargeted?(false)
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        carriesAttachments(sender) ? true : super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard carriesAttachments(sender) else { return super.performDragOperation(sender) }
+        onDropTargeted?(false)
+        let found = CommentPasteboard.attachments(from: sender.draggingPasteboard)
+        guard !found.isEmpty else { return false }
+        onAttach?(found)
+        return true
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        onDropTargeted?(false)
+        super.concludeDragOperation(sender)
+    }
+
     // MARK: Paste and drop
 
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.html, .rtf, .string] }
-    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [.html, .rtf, .string] }
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        onAttach == nil ? [.html, .rtf, .string] : [.fileURL, .png, .tiff, .html, .rtf, .string]
+    }
 
     override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         switch type {

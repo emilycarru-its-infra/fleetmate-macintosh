@@ -30,6 +30,7 @@ public enum TdxAttributedCodec {
     static let quoteKey = NSAttributedString.Key("tdx.quote")
     static let listKey = NSAttributedString.Key("tdx.list")
     static let markerKey = NSAttributedString.Key("tdx.marker")
+    static let opaqueKey = NSAttributedString.Key("tdx.opaque")
 
     static let lineBreak: Character = "\u{2028}"
 
@@ -115,6 +116,10 @@ public enum TdxAttributedCodec {
             style.paragraphSpacingBefore = (baseSize * 0.5).rounded()
         }
         if line.kind == .rule { style.alignment = .center }
+        if line.kind == .opaque {
+            style.paragraphSpacing = 6
+            style.paragraphSpacingBefore = 6
+        }
         style.firstLineHeadIndent = firstLine
         style.headIndent = rest
         return style
@@ -135,7 +140,14 @@ public enum TdxAttributedCodec {
                     markerKey: true,
                 ]))
             }
-            if line.kind == .rule {
+            if line.kind == .opaque {
+                paragraph.append(NSAttributedString(string: line.summary, attributes: [
+                    .font: NSFont.systemFont(ofSize: max(baseSize - 1, 10)),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .backgroundColor: NSColor.labelColor.withAlphaComponent(0.07),
+                    opaqueKey: TdxOpaqueBox(line.payload),
+                ]))
+            } else if line.kind == .rule {
                 paragraph.append(NSAttributedString(string: String(repeating: "\u{2500}", count: 24), attributes: [
                     .font: NSFont.systemFont(ofSize: baseSize),
                     .foregroundColor: NSColor.tertiaryLabelColor,
@@ -176,6 +188,7 @@ public enum TdxAttributedCodec {
         case .heading(let level): return "h\(level)"
         case .code: return "code"
         case .rule: return "rule"
+        case .opaque: return "opaque"
         }
     }
 
@@ -228,7 +241,11 @@ public enum TdxAttributedCodec {
             }
         }
         var runs: [TdxRichBody.Run] = []
-        if kind != .rule {
+        var payload: TdxRichBody.Block?
+        if kind == .opaque, content.length > 0 {
+            payload = (text.attribute(opaqueKey, at: content.location, effectiveRange: nil) as? TdxOpaqueBox)?.block
+        }
+        if kind != .rule, kind != .opaque {
             text.enumerateAttributes(in: content, options: []) { attributes, range, _ in
                 guard attributes[markerKey] == nil else { return }
                 let piece = (text.string as NSString).substring(with: range)
@@ -239,13 +256,14 @@ public enum TdxAttributedCodec {
             }
         }
         if kind == .code { runs = runs.isEmpty ? [] : [TdxRichBody.Run(runs.map(\.text).joined(), style: .code)] }
-        return TdxBodyLine(kind: kind, quoteDepth: quote, list: list, runs: runs)
+        return TdxBodyLine(kind: kind, quoteDepth: quote, list: list, runs: runs, payload: payload)
     }
 
     static func parseKind(_ name: String) -> TdxBodyLine.Kind {
         switch name {
         case "code": return .code
         case "rule": return .rule
+        case "opaque": return .opaque
         case _ where name.hasPrefix("h"):
             if let level = Int(name.dropFirst()), (1...6).contains(level) { return .heading(level) }
             return .paragraph
@@ -350,4 +368,11 @@ public enum TdxAttributedCodec {
         storage.endEditing()
         return changed
     }
+}
+
+
+/// Carries an untouched block through the editor's text as an attribute value.
+final class TdxOpaqueBox: NSObject {
+    let block: TdxRichBody.Block?
+    init(_ block: TdxRichBody.Block?) { self.block = block }
 }

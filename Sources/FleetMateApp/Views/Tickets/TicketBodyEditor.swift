@@ -33,6 +33,7 @@ struct TicketBodyEditor: View {
     @State private var notice: String?
     @State private var loadedFor: String?
     @StateObject private var handle = RichEditorHandle()
+    @StateObject private var undoHub = EditorUndoHub()
 
     /// Why `html` cannot be edited in either mode, or nil when it can be
     /// edited in at least one.
@@ -56,30 +57,15 @@ struct TicketBodyEditor: View {
         (AppTextStyle.body.basePointSize * CGFloat(AppFontScale.clamp(fontScale))).rounded()
     }
 
+    private var hooks: EditorHooks {
+        EditorHooks(autoFocus: true, undo: undoHub.manager, accessibilityLabel: mode == .markdown ? "Markdown editor" : "Formatted text editor")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let mode {
-                HStack(spacing: 10) {
-                    Picker("Editor", selection: Binding(get: { mode }, set: { switchMode(to: $0) })) {
-                        ForEach(TdxRichBody.EditMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityLabel("Editor mode")
-                    .help("Edit as formatted text or as Markdown. Your choice is remembered.")
-                    if mode == .richText {
-                        RichFormatBar(handle: handle)
-                    }
-                    Spacer(minLength: 0)
-                }
-                if let notice {
-                    Label(notice, systemImage: "info.circle")
-                        .appFont(.caption)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel(notice)
-                }
+                EditorModeHeader(mode: mode, handle: handle, switchTo: { switchMode(to: $0) })
+                if let notice { EditorNotice(text: notice) }
                 editor(for: mode)
                     .frame(minHeight: minHeight, maxHeight: maxHeight)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
@@ -93,7 +79,10 @@ struct TicketBodyEditor: View {
                     .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
             }
         }
-        .onAppear { load() }
+        .onAppear {
+            undoHub.apply = { mode, body in apply(mode, body) }
+            load()
+        }
         .onChange(of: originalHTML) { load() }
     }
 
@@ -101,13 +90,13 @@ struct TicketBodyEditor: View {
     private func editor(for mode: TdxRichBody.EditMode) -> some View {
         switch mode {
         case .markdown:
-            MarkdownEditor(text: markdownText, generation: generation, baseSize: baseSize) { text in
+            MarkdownEditor(text: markdownText, generation: generation, baseSize: baseSize, hooks: hooks) { text in
                 markdownText = text
                 if let parsed = TdxRichBody.parse(markdown: text) { working = parsed }
                 publish()
             }
         case .richText:
-            RichTextEditor(initial: richInitial, generation: generation, baseSize: baseSize, handle: handle) { body in
+            RichTextEditor(initial: richInitial, generation: generation, baseSize: baseSize, handle: handle, hooks: hooks) { body in
                 working = body
                 publish()
             }
@@ -154,7 +143,7 @@ struct TicketBodyEditor: View {
     }
 
     private func switchMode(to new: TdxRichBody.EditMode) {
-        guard new != mode else { return }
+        guard let current = mode, new != current else { return }
         let reasons = working.editingBlockers(for: new)
         guard reasons.isEmpty else {
             notice = "\(new.title) isn’t available for this body: \(reasons.joined(separator: ", "))."
@@ -162,7 +151,18 @@ struct TicketBodyEditor: View {
         }
         notice = nil
         storedMode = new.rawValue
+        let before = (current, working)
         prepare(new)
+        undoHub.registerSwitch(undoTo: before, redoTo: (new, working))
+    }
+
+    /// Restore a mode and content, for undoing or redoing a switch.
+    private func apply(_ target: TdxRichBody.EditMode, _ body: TdxRichBody) {
+        working = body
+        notice = nil
+        storedMode = target.rawValue
+        prepare(target)
+        publish()
     }
 
     private func publish() {
@@ -170,253 +170,46 @@ struct TicketBodyEditor: View {
     }
 }
 
-// MARK: - Format bar
+// MARK: - Shared header
 
-/// Gives the format bar and the menus a way to reach the text view.
-@MainActor
-final class RichEditorHandle: ObservableObject {
-    weak var textView: TdxRichTextView?
-
-    func send(_ selector: Selector) {
-        guard let textView else { return }
-        textView.window?.makeFirstResponder(textView)
-        textView.perform(selector, with: nil)
-    }
-}
-
-private struct RichFormatBar: View {
+/// The `Rich Text | Markdown` toggle, with the formatting bar beside it in
+/// Rich Text mode.
+struct EditorModeHeader: View {
+    let mode: TdxRichBody.EditMode
     @ObservedObject var handle: RichEditorHandle
+    var compact = false
+    let switchTo: (TdxRichBody.EditMode) -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
-            button("bold", "Bold", "⌘B", #selector(TdxRichTextView.tdxBold(_:)))
-            button("italic", "Italic", "⌘I", #selector(TdxRichTextView.tdxItalic(_:)))
-            button("underline", "Underline", "⌘U", #selector(TdxRichTextView.tdxUnderline(_:)))
-            button("strikethrough", "Strikethrough", "⇧⌘X", #selector(TdxRichTextView.tdxStrikethrough(_:)))
-            button("chevron.left.forwardslash.chevron.right", "Inline Code", "⌥⌘K", #selector(TdxRichTextView.tdxInlineCode(_:)))
-            button("link", "Link", "⌘K", #selector(TdxRichTextView.tdxLink(_:)))
-            Divider().frame(height: 14).padding(.horizontal, 3)
-            Menu {
-                Button("Paragraph") { handle.send(#selector(TdxRichTextView.tdxParagraph(_:))) }
-                Button("Heading 1") { handle.send(#selector(TdxRichTextView.tdxHeading1(_:))) }
-                Button("Heading 2") { handle.send(#selector(TdxRichTextView.tdxHeading2(_:))) }
-                Button("Heading 3") { handle.send(#selector(TdxRichTextView.tdxHeading3(_:))) }
-                Button("Heading 4") { handle.send(#selector(TdxRichTextView.tdxHeading4(_:))) }
-            } label: {
-                Image(systemName: "textformat.size")
+        HStack(spacing: 10) {
+            Picker("Editor", selection: Binding(get: { mode }, set: { switchTo($0) })) {
+                ForEach(TdxRichBody.EditMode.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(compact ? .small : .regular)
             .fixedSize()
-            .help("Paragraph or heading level")
-            .accessibilityLabel("Paragraph style")
-            button("list.bullet", "Bulleted List", "⇧⌘8", #selector(TdxRichTextView.tdxBulletList(_:)))
-            button("list.number", "Numbered List", "⇧⌘7", #selector(TdxRichTextView.tdxNumberedList(_:)))
-            button("text.quote", "Quote", "⌘'", #selector(TdxRichTextView.tdxQuote(_:)))
-            button("curlybraces", "Code Block", "⌥⌘B", #selector(TdxRichTextView.tdxCodeBlock(_:)))
-            button("increase.indent", "Indent List Item", "Tab", #selector(TdxRichTextView.tdxIndent(_:)))
-            button("decrease.indent", "Outdent List Item", "⇧Tab", #selector(TdxRichTextView.tdxOutdent(_:)))
-        }
-    }
-
-    private func button(_ symbol: String, _ title: String, _ shortcut: String, _ selector: Selector) -> some View {
-        Button { handle.send(selector) } label: {
-            Image(systemName: symbol).frame(width: 18, height: 18)
-        }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
-        .help("\(title) (\(shortcut))")
-        .accessibilityLabel(title)
-    }
-}
-
-// MARK: - Rich text editor
-
-private struct RichTextEditor: NSViewRepresentable {
-    let initial: NSAttributedString
-    let generation: Int
-    let baseSize: CGFloat
-    let handle: RichEditorHandle
-    let onChange: (TdxRichBody) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let textView = TdxRichTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainerInset = NSSize(width: 8, height: 8)
-        textView.isRichText = true
-        textView.importsGraphics = false
-        textView.allowsImageEditing = false
-        textView.allowsUndo = true
-        textView.usesFontPanel = false
-        textView.usesRuler = false
-        textView.usesFindBar = true
-        textView.isIncrementalSearchingEnabled = true
-        textView.isContinuousSpellCheckingEnabled = true
-        textView.isAutomaticLinkDetectionEnabled = true
-        textView.drawsBackground = false
-        textView.delegate = context.coordinator
-        textView.setAccessibilityLabel("Formatted text editor")
-        context.coordinator.textView = textView
-        context.coordinator.parent = self
-        handle.textView = textView
-
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.documentView = textView
-        load(into: textView, coordinator: context.coordinator)
-        DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.parent = self
-        guard let textView = scroll.documentView as? TdxRichTextView else { return }
-        handle.textView = textView
-        if context.coordinator.generation != generation { load(into: textView, coordinator: context.coordinator) }
-    }
-
-    private func load(into textView: TdxRichTextView, coordinator: Coordinator) {
-        coordinator.generation = generation
-        coordinator.loading = true
-        textView.baseSize = baseSize
-        textView.textStorage?.setAttributedString(initial)
-        textView.typingAttributes = [
-            .font: NSFont.systemFont(ofSize: baseSize),
-            .foregroundColor: NSColor.labelColor,
-            NSAttributedString.Key("tdx.block"): "p",
-        ]
-        textView.undoManager?.removeAllActions()
-        coordinator.loading = false
-    }
-
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var parent: RichTextEditor?
-        weak var textView: TdxRichTextView?
-        var generation = -1
-        var loading = false
-
-        func textDidChange(_ notification: Notification) {
-            guard !loading, let textView, let storage = textView.textStorage, let parent else { return }
-            let selection = textView.selectedRange()
-            let position = paragraphPosition(in: storage.string as NSString, at: selection.location)
-            textView.undoManager?.disableUndoRegistration()
-            let changed = TdxAttributedCodec.refreshMarkers(in: storage, baseSize: parent.baseSize)
-            textView.undoManager?.enableUndoRegistration()
-            if changed, selection.length == 0 {
-                textView.setSelectedRange(NSRange(location: location(for: position, in: storage.string as NSString), length: 0))
+            .accessibilityLabel("Editor mode")
+            .help("Edit as formatted text or as Markdown. Your choice is remembered.")
+            if mode == .richText {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    RichFormatBar(handle: handle)
+                }
             }
-            parent.onChange(TdxAttributedCodec.body(from: storage))
-        }
-
-        /// A caret kept by its paragraph and its distance from the paragraph's end,
-        /// so renumbering a marker ahead of it does not move it.
-        private func paragraphPosition(in string: NSString, at location: Int) -> (index: Int, fromEnd: Int) {
-            var index = 0
-            var start = 0
-            var cursor = 0
-            while cursor < min(location, string.length) {
-                if string.character(at: cursor) == 0x0A { index += 1; start = cursor + 1 }
-                cursor += 1
-            }
-            var end = start
-            while end < string.length, string.character(at: end) != 0x0A { end += 1 }
-            return (index, end - location)
-        }
-
-        private func location(for position: (index: Int, fromEnd: Int), in string: NSString) -> Int {
-            var start = 0
-            var index = 0
-            while index < position.index, start < string.length {
-                if string.character(at: start) == 0x0A { index += 1 }
-                start += 1
-            }
-            var end = start
-            while end < string.length, string.character(at: end) != 0x0A { end += 1 }
-            return max(start, end - position.fromEnd)
-        }
-
-        /// The caret may not sit inside a list marker.
-        func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange old: NSRange,
-                      toCharacterRange new: NSRange) -> NSRange {
-            guard new.length == 0, let storage = textView.textStorage, storage.length > 0 else { return new }
-            let info = TdxAttributedCodec.paragraph(in: storage, at: new.location)
-            guard !info.list.isEmpty, new.location < info.textStart else { return new }
-            if old.length == 0, old.location == info.textStart, new.location < old.location, info.range.location > 0 {
-                return NSRange(location: info.range.location - 1, length: 0)
-            }
-            return NSRange(location: info.textStart, length: 0)
+            Spacer(minLength: 0)
         }
     }
 }
 
-// MARK: - Markdown editor
-
-private struct MarkdownEditor: NSViewRepresentable {
+struct EditorNotice: View {
     let text: String
-    let generation: Int
-    let baseSize: CGFloat
-    let onChange: (String) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        guard let textView = scroll.documentView as? NSTextView else { return scroll }
-        textView.isRichText = false
-        textView.importsGraphics = false
-        textView.allowsUndo = true
-        textView.usesFindBar = true
-        textView.isIncrementalSearchingEnabled = true
-        textView.isContinuousSpellCheckingEnabled = true
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.isAutomaticLinkDetectionEnabled = false
-        textView.smartInsertDeleteEnabled = false
-        textView.textContainerInset = NSSize(width: 8, height: 8)
-        textView.drawsBackground = false
-        textView.font = NSFont.monospacedSystemFont(ofSize: max(baseSize - 1, 10), weight: .regular)
-        textView.textColor = .labelColor
-        textView.delegate = context.coordinator
-        textView.setAccessibilityLabel("Markdown editor")
-        scroll.drawsBackground = false
-        context.coordinator.parent = self
-        load(into: textView, coordinator: context.coordinator)
-        DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.parent = self
-        guard let textView = scroll.documentView as? NSTextView else { return }
-        if context.coordinator.generation != generation { load(into: textView, coordinator: context.coordinator) }
-    }
-
-    private func load(into textView: NSTextView, coordinator: Coordinator) {
-        coordinator.generation = generation
-        coordinator.loading = true
-        textView.string = text
-        textView.undoManager?.removeAllActions()
-        coordinator.loading = false
-    }
-
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var parent: MarkdownEditor?
-        var generation = -1
-        var loading = false
-
-        func textDidChange(_ notification: Notification) {
-            guard !loading, let textView = notification.object as? NSTextView else { return }
-            parent?.onChange(textView.string)
-        }
+    var body: some View {
+        Label(text, systemImage: "info.circle")
+            .appFont(.caption)
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel(text)
     }
 }
 

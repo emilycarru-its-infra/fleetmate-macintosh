@@ -185,7 +185,7 @@ struct TicketsView: View {
         var attachments: [PendingCommentAttachment] = []
 
         var isEmpty: Bool {
-            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
+            TdxComposerBody.isBlank(draft: text) && attachments.isEmpty
         }
     }
 
@@ -2313,19 +2313,15 @@ struct TicketsView: View {
     private func addCommentSection(ticket: TdxTicket) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Group {
-                CommentTextEditor(
-                    text: $newComment,
+                ComposerEditor(
+                    draft: $newComment,
                     focusRequested: $commentFocused,
-                    fontSize: (AppTextStyle.body.basePointSize * CGFloat(AppFontScale.clamp(appFontScale))).rounded(),
+                    fontStyle: .body,
                     accessibilityLabel: "Comment",
+                    height: 90,
+                    isDropTargeted: isCommentDropTargeted,
                     onAttach: addCommentAttachments,
                     onDropTargeted: { isCommentDropTargeted = $0 }
-                )
-                .frame(height: 80)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(isCommentDropTargeted ? Color.accentColor : Color.gray.opacity(0.3),
-                                lineWidth: isCommentDropTargeted ? 2 : 1)
                 )
 
                 if !commentAttachments.isEmpty {
@@ -2700,7 +2696,7 @@ struct TicketsView: View {
     }
 
     private var hasCommentDraft: Bool {
-        !newComment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !commentAttachments.isEmpty
+        !TdxComposerBody.isBlank(draft: newComment) || !commentAttachments.isEmpty
     }
 
     private var activityFeed: some View {
@@ -3523,7 +3519,7 @@ struct TicketsView: View {
 
             if !failures.isEmpty {
                 let attachedNote = uploaded.isEmpty ? "" : " \(uploaded.count) other file\(uploaded.count == 1 ? " was" : "s were") attached."
-                let held = submittedComment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let held = TdxComposerBody.isBlank(draft: submittedComment)
                     ? "" : " The comment was not posted."
                 let message = "Couldn't attach \(failures.count == 1 ? "a file" : "\(failures.count) files"): "
                     + failures.joined(separator: "; ") + "." + attachedNote + held
@@ -3533,7 +3529,7 @@ struct TicketsView: View {
             }
         }
 
-        guard !submittedComment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !TdxComposerBody.isBlank(draft: submittedComment) else {
             // Files only: nothing to post to the feed.
             commentPostErrors[ticketId] = nil
             if commentDrafts[ticketId]?.isEmpty == true { commentDrafts[ticketId] = nil }
@@ -3548,8 +3544,9 @@ struct TicketsView: View {
         do {
             let posted = try await appState.tdxService.addComment(
                 ticketId: ticketId,
-                comment: submittedComment,
+                comment: TdxComposerBody.html(fromDraft: submittedComment),
                 isPrivate: submittedPrivate,
+                isRichHtml: true,
                 notifyEmails: notificationEmails.isEmpty ? nil : notificationEmails
             )
             commentPostErrors[ticketId] = nil
@@ -3629,7 +3626,8 @@ struct TicketsView: View {
 
         if submitted.hasText {
             do {
-                let reply = try await appState.tdxService.replyToFeedEntry(entryId: entryId, body: submitted.text)
+                let reply = try await appState.tdxService.replyToFeedEntry(
+                    entryId: entryId, body: TdxComposerBody.html(fromDraft: submitted.text), isRichHtml: true)
                 feedPending.addReply(reply, parentId: entryId, ticketId: ticketId)
             } catch {
                 if selectionRevision == revision { saveErrorMessage = "Reply failed: \(error.localizedDescription)" }
@@ -3699,13 +3697,9 @@ struct TicketsView: View {
     /// can be private and notify people.
     private func quoteInComment(_ entry: TdxFeedEntry) {
         let author = entry.createdFullName ?? "Unknown"
-        let quoted = Self.decodeHtml(entry.body ?? "")
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { "> \($0)" }
-            .joined(separator: "\n")
-
-        let block = "> \(author) wrote:\n\(quoted)\n\n"
-        newComment = block + newComment
+        // The entry goes in as a block quote in the model, formatting kept,
+        // ahead of anything already typed.
+        newComment = TdxComposerBody.draft(quoting: entry.body ?? "", author: author, onto: newComment)
         isCommentPrivate = isCommentPrivate || entry.isPrivate == true
         // The comment box folds by default and sits above the feed, so a reply
         // has to open it and bring it back on screen before focusing.

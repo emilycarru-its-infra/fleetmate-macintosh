@@ -160,13 +160,8 @@ struct CreateTicketView: View {
                 Text("Details")
                     .appFont(.caption)
                     .foregroundColor(.secondary)
-                TextEditor(text: $descriptionText)
-                    .appFont(.body)
-                    .frame(height: 110)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
-                    )
+                ComposerEditor(draft: $descriptionText, focusRequested: .constant(false), fontStyle: .body,
+                               accessibilityLabel: "Ticket details", height: 120)
             }
         }
     }
@@ -419,11 +414,11 @@ struct CreateTicketView: View {
             errorMessage = nil
             defer { isSaving = false }
 
-            let trimmedDescription = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let descriptionHTML = TdxComposerBody.html(fromDraft: descriptionText)
             let request = CreateTicketRequest(
                 typeId: typeId,
                 title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-                description: trimmedDescription.isEmpty ? nil : htmlParagraphs(trimmedDescription),
+                description: descriptionHTML.isEmpty ? nil : descriptionHTML,
                 classification: classification,
                 formId: formId > 0 ? formId : nil,
                 accountId: accountId > 0 ? accountId : nil,
@@ -434,7 +429,7 @@ struct CreateTicketView: View {
                 requestorUid: requestorUid,
                 responsibleUid: responsible?.uid,
                 responsibleGroupId: responsibleGroupId > 0 ? responsibleGroupId : nil,
-                isRichHtml: trimmedDescription.isEmpty ? nil : true
+                isRichHtml: descriptionHTML.isEmpty ? nil : true
             )
 
             do {
@@ -451,12 +446,5 @@ struct CreateTicketView: View {
                 errorMessage = error.localizedDescription
             }
         }
-    }
-
-    /// TDX stores descriptions as HTML; plain newlines collapse without this.
-    private func htmlParagraphs(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false)
-            .map { "<p>\($0.isEmpty ? "&nbsp;" : String($0))</p>" }
-            .joined()
     }
 }

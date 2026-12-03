@@ -20,7 +20,7 @@ extension TdxAttributedCodec {
         storage.enumerateAttributes(in: range, options: []) { attributes, piece, _ in
             guard attributes[markerKey] == nil else { return }
             let kind = parseKind((attributes[blockKey] as? String) ?? "p")
-            if kind == .code || kind == .rule { return }
+            if kind == .code || kind == .rule || kind == .opaque { return }
             let current = Self.style(of: attributes, in: kind)
             if !current.contains(style) { allHave = false }
             pieces.append((piece, current, kind, link(of: attributes)))
@@ -70,13 +70,23 @@ extension TdxAttributedCodec {
         let paragraphs = string.paragraphRange(for: NSRange(location: min(selection.location, string.length),
                                                             length: min(selection.length, string.length - min(selection.location, string.length))))
         var content = paragraphs
-        if content.length > 0, string.character(at: NSMaxRange(content) - 1) == 0x0A { content.length -= 1 }
+        let hadTerminator = content.length > 0 && string.character(at: NSMaxRange(content) - 1) == 0x0A
+        if hadTerminator { content.length -= 1 }
         var lines = lines(from: storage.attributedSubstring(from: content))
         transform(&lines)
-        let replacement = attributedString(for: lines, baseSize: baseSize)
-        storage.replaceCharacters(in: content, with: replacement)
+        let replacement = NSMutableAttributedString(attributedString: attributedString(for: lines, baseSize: baseSize))
+        // The paragraph's terminator is rewritten with the last new line, so
+        // it carries that line's structure and not the old one's.
+        if hadTerminator, let last = lines.last {
+            var attributes = inlineAttributes(TdxRichBody.Run(""), kind: last.kind == .opaque ? .paragraph : last.kind,
+                                              quoted: last.quoteDepth > 0, baseSize: baseSize)
+            attributes.merge(structureAttributes(for: last, baseSize: baseSize)) { _, new in new }
+            replacement.append(NSAttributedString(string: "\n", attributes: attributes))
+        }
+        storage.replaceCharacters(in: hadTerminator ? paragraphs : content, with: replacement)
         refreshMarkers(in: storage, baseSize: baseSize)
-        return NSRange(location: content.location, length: min(replacement.length, max(storage.length - content.location, 0)))
+        let selectable = hadTerminator ? max(replacement.length - (lines.isEmpty ? 0 : 1), 0) : replacement.length
+        return NSRange(location: content.location, length: min(selectable, max(storage.length - content.location, 0)))
     }
 
     /// Make the selected lines a heading of `level`, a code block, or plain
@@ -86,7 +96,7 @@ extension TdxAttributedCodec {
         rewriteLines(in: storage, selection: selection, baseSize: baseSize) { lines in
             var out: [TdxBodyLine] = []
             for var line in lines {
-                if line.kind == .rule { out.append(line); continue }
+                if line.kind == .rule || line.kind == .opaque { out.append(line); continue }
                 line.list = []
                 if code {
                     if line.kind == .code { out.append(line); continue }
@@ -121,7 +131,7 @@ extension TdxAttributedCodec {
                                   selection: NSRange, baseSize: CGFloat) -> NSRange {
         rewriteLines(in: storage, selection: selection, baseSize: baseSize) { lines in
             let allInList = !lines.isEmpty && lines.allSatisfy { $0.list.last?.ordered == ordered }
-            for index in lines.indices {
+            for index in lines.indices where lines[index].kind != .opaque && lines[index].kind != .rule {
                 if allInList {
                     lines[index].list.removeLast()
                 } else {
@@ -143,7 +153,7 @@ extension TdxAttributedCodec {
     public static func changeListLevel(by delta: Int, in storage: NSMutableAttributedString,
                                        selection: NSRange, baseSize: CGFloat) -> NSRange {
         rewriteLines(in: storage, selection: selection, baseSize: baseSize) { lines in
-            for index in lines.indices where !lines[index].list.isEmpty {
+            for index in lines.indices where !lines[index].list.isEmpty && lines[index].kind != .opaque {
                 if delta > 0, lines[index].list.count < maxListDepth {
                     lines[index].list.append(lines[index].list[lines[index].list.count - 1])
                 } else if delta < 0 {
@@ -159,7 +169,7 @@ extension TdxAttributedCodec {
                                    baseSize: CGFloat) -> NSRange {
         rewriteLines(in: storage, selection: selection, baseSize: baseSize) { lines in
             let allQuoted = !lines.isEmpty && lines.allSatisfy { $0.quoteDepth > 0 }
-            for index in lines.indices {
+            for index in lines.indices where lines[index].kind != .opaque {
                 lines[index].quoteDepth = allQuoted ? lines[index].quoteDepth - 1 : min(lines[index].quoteDepth + 1, 3)
             }
         }
@@ -171,6 +181,19 @@ extension TdxAttributedCodec {
         rewriteLines(in: storage, selection: selection, baseSize: baseSize) { lines in
             lines.append(TdxBodyLine(kind: .rule))
             lines.append(TdxBodyLine())
+        }
+    }
+
+    /// Add an empty paragraph above or below the opaque line at `index`, the
+    /// only way to type next to a block that cannot itself be edited.
+    @discardableResult
+    public static func insertParagraph(nextToBlockAt index: Int, above: Bool, in storage: NSMutableAttributedString,
+                                       baseSize: CGFloat) -> NSRange {
+        let info = paragraph(in: storage, at: index)
+        return rewriteLines(in: storage, selection: NSRange(location: info.range.location, length: 0), baseSize: baseSize) { lines in
+            let quote = lines.first?.quoteDepth ?? 0
+            let blank = TdxBodyLine(kind: .paragraph, quoteDepth: quote, list: [], runs: [])
+            if above { lines.insert(blank, at: 0) } else { lines.append(blank) }
         }
     }
 

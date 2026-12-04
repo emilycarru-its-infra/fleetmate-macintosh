@@ -177,6 +177,9 @@ final class AgentTerminalStore: ObservableObject {
         // A saved or shared list from before the registry cannot bring back a
         // session from another app's folders.
         let scopeFolders = laneFolders
+        // A Codex row run by tmux closes once its own session is proved ended,
+        // for example after /exit; it never starts a session.
+        lanes.configuration.closesLaneWhenSessionEnds = { @Sendable _ in true }
         lanes.configuration.sessionScope = { @Sendable directory, host in
             scopeFolders.current.contains(directory: directory, host: host)
         }

@@ -20,11 +20,9 @@ final class MarkdownTextViewImageTests: XCTestCase {
         XCTAssertTrue(view.mayLoadImage(thirdParty, tdxBase: tdx, allowExternal: true))
     }
 
-    #if !TICKETSMATE
     func testTrustedCallersLoadImagesAsBefore() {
         let view = MarkdownTextView(content: "", trustedImages: true)
         XCTAssertFalse(view.restrictsImages)
         XCTAssertTrue(view.mayLoadImage(thirdParty, tdxBase: tdx, allowExternal: false))
     }
-    #endif
 }

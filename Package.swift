@@ -36,7 +36,7 @@ let package = Package(
         // The Reporting tab is the ReportMate app's own dashboard. Pinned to a
         // commit on ReportMate's main; reportmate-sync.yml moves this revision
         // whenever ReportMate's main moves and FleetMate still builds and tests.
-        .package(url: "https://github.com/reportmate/reportmate-app-swift.git", revision: "3193066c85869a21a3589263d4b0976b623b90c7"),
+        .package(url: "https://github.com/reportmate/reportmate-app-swift.git", revision: "87f4b86bf4ea6e134000528f551a7f76b32f7a84"),
     ],
     targets: [
         // Shared library with services, models, and config

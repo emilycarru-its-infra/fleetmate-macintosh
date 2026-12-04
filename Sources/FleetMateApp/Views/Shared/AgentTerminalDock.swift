@@ -10,7 +10,6 @@ import FleetMateCore
 /// last mode.
 struct AgentTerminalDock: View {
     @ObservedObject var store: AgentTerminalStore
-    let repos: [String]
     let defaultLaunch: AgentLaunch
     @State private var savingWorkspace = false
     @State private var workspaceName = ""
@@ -48,44 +47,20 @@ struct AgentTerminalDock: View {
         UserDefaults.standard.set(max(120, (available - 36) / 2), forKey: store.lanes.keys.dockHeight)
     }
 
-    /// A plus that starts the default session, and beside it a chevron, always
-    /// shown, for choosing what the session runs. A Menu's own indicator only
-    /// appears on hover in the window's list header.
+    /// AgentsMate's New Session menu, the same items in the same order as in
+    /// every other app: Claude, Codex and Terminal (zsh), the sections, then
+    /// Open Past Session and Open Session by ID.
     private var newSessionMenu: some View {
-        HStack(spacing: 0) {
-            Button {
-                store.open(defaultLaunch, origin: .person)
-            } label: {
-                Label("New Session", systemImage: "plus").labelStyle(.iconOnly)
-            }
-            .buttonStyle(.borderless)
-            .help("New session (⌘T)")
-            Menu {
-                Button("New \(defaultLaunch.label)") { store.open(defaultLaunch, origin: .person) }
-                Divider()
-                ForEach(AgentLaunch.installedPresets, id: \.command) { preset in
-                    Button(preset.label) { store.open(AgentLaunch(command: preset.command), origin: .person) }
-                }
-                if !repos.isEmpty {
-                    Divider()
-                    Section("Open in repository") {
-                        ForEach(repos, id: \.self) { repo in
-                            Button((repo as NSString).lastPathComponent) {
-                                store.open(AgentLaunch(command: defaultLaunch.command, directory: repo), origin: .person)
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Label("Choose What the Session Runs", systemImage: "chevron.down")
-                    .labelStyle(.iconOnly)
-                    .imageScale(.small)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Choose what the new session runs")
+        Menu {
+            AgentNewSessionMenuItems(store: store.lanes)
+        } label: {
+            Label("New Session", systemImage: "plus").labelStyle(.iconOnly)
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Start a session: pick an agent, then a folder")
+        .accessibilityLabel("New Session")
     }
 
     private var workspacesMenu: some View {
@@ -107,7 +82,7 @@ struct AgentTerminalDock: View {
         } description: {
             Text("Start a session, or clone a repository to get a row for it.")
         } actions: {
-            Button("New Session") { store.open(defaultLaunch, origin: .person) }
+            Menu("New Session") { AgentNewSessionMenuItems(store: store.lanes) }
             if !store.hasRepoCheckouts { Button("Clone a Repository in Repos…") { store.showRepos?() } }
         }
     }

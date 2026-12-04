@@ -742,6 +742,7 @@ final class AgentTerminalStore: ObservableObject {
             lanes.close(id, origin: .system)   // a row left the workspace
         }
         let repoIdByDirectory = repoIdsByDirectory()
+        let repoNameByDirectory = repoNamesByDirectory()
         defer {
             applyRepoIcons(adopting: true)
             dropEmptyHostSections()
@@ -762,7 +763,7 @@ final class AgentTerminalStore: ObservableObject {
                 let path = TerminalWorkspaceStore.expand(directory)
                 if saved.id == nil, let repoId = repoIdByDirectory[key] { repoIds[id] = repoId }
                 rows[id] = Row(directory: key, entryId: saved.id, label: saved.label, followsDefault: saved.command == nil)
-                let lane = AgentLane(id: id, title: saved.label ?? (path as NSString).lastPathComponent,
+                let lane = AgentLane(id: id, title: saved.label ?? repoNameByDirectory[key] ?? (path as NSString).lastPathComponent,
                                      directory: URL(fileURLWithPath: path, isDirectory: true),
                                      backendID: saved.command.map(backendID(for:)) ?? Self.followsDefaultID,
                                      isClosable: true, section: name)
@@ -814,6 +815,18 @@ final class AgentTerminalStore: ObservableObject {
     }
 
     /// Registry id of each tracked checkout, by its folder as compared.
+    /// Each registry repository's own name (its remote's, not its folder's) by folder, so a row with no label
+    /// is titled the same on every Mac.
+    private func repoNamesByDirectory() -> [String: String] {
+        guard let document = try? RepoRegistryStore().load() else { return [:] }
+        var out: [String: String] = [:]
+        for entry in document.entries {
+            let name = entry.key.displayName.split(separator: "/").last.map(String.init) ?? entry.key.displayName
+            if !name.isEmpty { out[TerminalWorkspaceBaseline.normalized(entry.path)] = name }
+        }
+        return out
+    }
+
     private func repoIdsByDirectory() -> [String: String] {
         guard let document = try? RepoRegistryStore().load() else { return [:] }
         var out: [String: String] = [:]

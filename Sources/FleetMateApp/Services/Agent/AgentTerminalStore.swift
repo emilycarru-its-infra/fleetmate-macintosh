@@ -814,7 +814,6 @@ final class AgentTerminalStore: ObservableObject {
         }
     }
 
-    /// Registry id of each tracked checkout, by its folder as compared.
     /// Each registry repository's own name (its remote's, not its folder's) by folder, so a row with no label
     /// is titled the same on every Mac.
     private func repoNamesByDirectory() -> [String: String] {
@@ -827,6 +826,7 @@ final class AgentTerminalStore: ObservableObject {
         return out
     }
 
+    /// Registry id of each tracked checkout, by its folder as compared.
     private func repoIdsByDirectory() -> [String: String] {
         guard let document = try? RepoRegistryStore().load() else { return [:] }
         var out: [String: String] = [:]

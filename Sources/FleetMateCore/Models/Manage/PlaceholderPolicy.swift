@@ -1,0 +1,172 @@
+import Foundation
+
+/// What a value may be where a placeholder sits.
+struct PlaceholderValueRule: Sendable {
+    var maxLength = 256
+    /// By default: no control, format (joiners, bidi and tag characters), line or paragraph
+    /// separator, private-use or unassigned scalar, and none of the blank-looking letters
+    /// and symbols that can hide in text. A space is the only blank allowed.
+    var allows: @Sendable (Unicode.Scalar) -> Bool = PlaceholderValueRule.visibleText
+    var allowsLeadingHyphen = false
+    var allowsEdgeSpaces = false
+    /// True only for a value that is safe to show on screen, in a preview and in the history.
+    /// Every other value is masked and kept out of the history.
+    var isPublic = false
+
+    static let visibleText: @Sendable (Unicode.Scalar) -> Bool = { scalar in
+        if scalar.value == 0x20 { return true }
+        let blankLooking: Set<UInt32> = [0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x180E, 0x00AD, 0x061C]
+        if blankLooking.contains(scalar.value) || scalar.properties.isDefaultIgnorableCodePoint { return false }
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator, .privateUse, .unassigned, .surrogate: return false
+        default: return true
+        }
+    }
+
+    /// ASCII letters, digits and `. _ @ + -`, for names and identifiers.
+    static func name(maxLength: Int = 64, isPublic: Bool = false) -> PlaceholderValueRule {
+        PlaceholderValueRule(maxLength: maxLength, allows: { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39) || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A) || ".-_@+".unicodeScalars.contains(scalar)
+        }, isPublic: isPublic)
+    }
+
+    /// Visible text on one line.
+    static func plainText(maxLength: Int = 256, isPublic: Bool = false) -> PlaceholderValueRule {
+        PlaceholderValueRule(maxLength: maxLength, isPublic: isPublic)
+    }
+}
+
+/// One word after a command's name.
+enum PlaceholderSlot: Sendable {
+    /// Fixed text, quoted or not, with no placeholder.
+    case literal(String)
+    /// A whole word that is exactly one placeholder, bare or in quotes.
+    case value(PlaceholderValueRule)
+    /// Fixed unquoted text followed by one placeholder, such as `--name=<NAME>`.
+    case prefixed(String, PlaceholderValueRule)
+    /// One quoted word of fixed text with placeholders inside it.
+    case text(PlaceholderValueRule, maxPlaceholders: Int)
+}
+
+/// A command whose arguments are treated as data, and the argument lists a
+/// template may give it. The program is an absolute path, matched exactly as
+/// written in the template, so no alias, function or search path can stand in for it.
+struct PlaceholderCommandRule: Sendable {
+    let command: String
+    let shapes: [[PlaceholderSlot]]
+}
+
+/// The commands a template with placeholders may run. Anything not listed is refused.
+struct PlaceholderPolicy: Sendable {
+    let rules: [String: PlaceholderCommandRule]
+
+    init(rules: [PlaceholderCommandRule]) {
+        var table: [String: PlaceholderCommandRule] = [:]
+        for rule in rules {
+            precondition(rule.command.hasPrefix("/"), "approved commands are written as absolute paths")
+            precondition(table[rule.command] == nil, "a command is approved once")
+            table[rule.command] = rule
+        }
+        self.rules = table
+    }
+
+    /// The reviewed list. It is empty until commands are approved one by one.
+    ///
+    /// Do not add a command until every one of these is built, tested and reviewed:
+    ///  1. the confirmation shows the program and each argument separately and the machines
+    ///     (`PlaceholderCommand.displayWords`, `ConfirmedRun.targetNames`);
+    ///  2. filled-in templates run only through `ConfirmedRun`'s checked payload;
+    ///  3. that checked type is carried all the way to the code that sends the text (F6):
+    ///     `ConfirmedRun(typed:)`, `CommandRunner.run`, `SecureShellService.execute` and
+    ///     `executeBatch` take any text today, so only the layout of the code keeps filled-in
+    ///     text away from them. Every public entry point takes the checked type;
+    ///  4. a minimum-visible rule (F14): a command is refused unless the person can identify
+    ///     the program, the action and every non-secret target from what is shown, and a target
+    ///     can never be a secret;
+    ///  5. a rule for short secrets. The three-character overlap rule hides ordinary values
+    ///     that share three characters with a secret, so a one-character secret hides 30 of the
+    ///     65 ordinary words in `testHidingRuleOnOrdinaryWordsAndPaths` and a two-character one
+    ///     hides 3. Set a safe minimum secret length, or refuse only where a secret cannot be
+    ///     protected, and do not weaken the hiding rule;
+    ///  6. no secret in a command-line argument, decided by the slot's rule and not by the
+    ///     placeholder's name;
+    ///  7. host-key checking before anything sends a secret (host-key checking is off today).
+    /// A test fails when this list stops being empty, so that adding one is a decision.
+    static let approved = PlaceholderPolicy(rules: [])
+}
+
+/// Why a template or a value was refused. The messages are fixed text; they never
+/// contain a value.
+public enum PlaceholderRefusal: Error, LocalizedError, Equatable, Sendable {
+    case notPlainAscii
+    case shellSyntax
+    case unclosedQuote
+    case quotedContent
+    case placeholderForm
+    case placeholderMismatch
+    case commandNotApproved
+    case argumentsNotApproved
+    case missingValue(String)
+    case emptyValue(String)
+    case valueNotAllowed(String)
+    case valueLooksLikeOption(String)
+    case readBackMismatch
+    case secretInArgument
+    case valueOverlapsHidden(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notPlainAscii: "This command can't take values: it has characters other than plain printable ASCII."
+        case .shellSyntax: "This command can't take values: it uses shell syntax other than one simple command."
+        case .unclosedQuote: "This command can't take values: a quote is not closed."
+        case .quotedContent: "This command can't take values: it has an expansion or escape inside double quotes."
+        case .placeholderForm: "This command can't take values: a placeholder is not written in full."
+        case .placeholderMismatch: "This command can't take values: its placeholders could not be matched."
+        case .commandNotApproved: "This command can't take values: its program is not on the approved list."
+        case .argumentsNotApproved: "This command can't take values: its arguments are not on the approved list."
+        case .missingValue(let name): "A value for \(name) is missing."
+        case .emptyValue(let name): "The value for \(name) can't be empty."
+        case .valueNotAllowed(let name): "The value for \(name) has characters or a length that this command does not accept."
+        case .valueLooksLikeOption(let name): "The value for \(name) can't start with a hyphen."
+        case .readBackMismatch: "The filled-in command did not read back as expected, so it was not used."
+        case .valueOverlapsHidden(let name): "The value for \(name) shares text with a value that is hidden, so it cannot be shown to confirm. Change one of them."
+        case .secretInArgument: "This command can't take values: a secret would be passed as a command-line argument, which other users on the machine can read."
+        }
+    }
+}
+
+/// A filled-in command. Only a template that passed every check produces one.
+public struct PlaceholderCommand: Sendable {
+    /// The shell text to run.
+    public let commandLine: String
+    /// The program and its arguments, as the shell will pass them.
+    public let words: [String]
+    /// The same words for display, from the one function that shows values anywhere.
+    public let displayWords: [String]
+
+    /// What stands for a hidden value. A value can never contain it as typed: display
+    /// writes every character outside printable ASCII as an escape.
+    public static let hiddenMark = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}"
+
+    /// Text as shown inside a quoted word: a backslash, a double quote and every scalar
+    /// outside printable ASCII are written as escapes, so two different texts never show the
+    /// same way.
+    public static func escaped(_ text: String) -> String {
+        var out = ""
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x5C: out += "\\\\"
+            case 0x22: out += "\\\""
+            case 0x20...0x7E: out.unicodeScalars.append(scalar)
+            default: out += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
+            }
+        }
+        return out
+    }
+}
+
+/// The same command with sensitive values hidden, for display only.
+public struct PlaceholderPreview: Sendable {
+    public let text: String
+}

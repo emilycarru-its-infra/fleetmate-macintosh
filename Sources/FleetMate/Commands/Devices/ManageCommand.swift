@@ -244,7 +244,7 @@ struct ManageRunSubcommand: AsyncParsableCommand {
         if let entry = CommandLibrary.find(label: command, in: library) {
             script = entry.command
             label = entry.label
-            trust = entry.trustLevel
+            trust = entry.effectiveTrust
         } else {
             script = command
             label = command
@@ -252,6 +252,10 @@ struct ManageRunSubcommand: AsyncParsableCommand {
         }
         if let template = PlaceholderTemplate.detect(label: label, command: script) {
             print("[ERROR] \(label) needs values for \(template.placeholders.joined(separator: ", ")); run it from the app.".red)
+            throw ExitCode.failure
+        }
+        if let reason = RunText.refusal(for: script) {
+            print("[ERROR] \(label): \(reason)".red)
             throw ExitCode.failure
         }
 
@@ -266,15 +270,29 @@ struct ManageRunSubcommand: AsyncParsableCommand {
             throw ExitCode.failure
         }
 
-        if trust != .safe && !yes {
-            print("\(trust.warningTitle) \(label)".yellow.bold)
-            print(trust.warningMessage)
-            print("Targets: \(targets.count) online machine\(targets.count == 1 ? "" : "s") in \(target.name)")
-            print("Type yes to continue: ", terminator: "")
-            guard let answer = readLine(), answer.trimmingCharacters(in: .whitespaces).lowercased() == "yes" else {
-                print("Cancelled.")
-                throw ExitCode.failure
+        // What is about to run is always shown, on standard error so machine-readable output stays clean.
+        let shown = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: false, targets: [])
+        func note(_ text: String) { FileHandle.standardError.write(Data((text + "\n").utf8)) }
+        let sshUser = user ?? manage.resolvedSshUser
+        let showDetails = trust != .safe || yes
+        func showRun() {
+            note("\(trust.warningTitle) \(shown.labelDisplay)")
+            note(trust.warningMessage)
+            note("Exactly what will run (\(shown.scriptDisplayLines.count) line\(shown.scriptDisplayLines.count == 1 ? "" : "s"), escaped):")
+            for (number, line) in shown.scriptDisplayLines.enumerated() { note("  \(number + 1)  \(line)") }
+            note("\(targets.count) online machine\(targets.count == 1 ? "" : "s") in \(ConfirmationDisplay.line(target.name)); addresses from the last scan, user \(ConfirmationDisplay.line(sshUser)), port \(manage.toSecureShellConfig().port):")
+            for t in targets {
+                let source = ConfirmedTarget(computer: t.computer, address: t.ip, user: sshUser, port: manage.toSecureShellConfig().port, source: results[t.computer.id]?.source ?? .none).sourceLabel
+                note("  \(ConfirmationDisplay.line(t.computer.displayName))  \(ConfirmationDisplay.line(t.ip))  (\(source))")
             }
+            note(ConfirmedRun.connectionNotice)
+        }
+        if showDetails { showRun() }
+        switch CliConfirmation.decide(trust: trust, yes: yes, prompt: { print("Type yes to continue: ", terminator: "") }) {
+        case .proceed: break
+        case .refused(let reason):
+            print(reason)
+            throw ExitCode.failure
         }
 
         if !json { print("Running \(label) on \(targets.count) machine\(targets.count == 1 ? "" : "s")…\n".cyan) }
@@ -396,7 +414,7 @@ struct ManageLibrarySubcommand: AsyncParsableCommand {
             source = path ?? store.commandsPath
         }
         let filtered = categories.filter { category == nil || $0.name.lowercased() == category!.lowercased() }
-        let rows = filtered.flatMap { cat in cat.commands.map { LibraryRow(category: cat.name, label: $0.label, command: $0.command, trust: $0.trustLevel.rawValue) } }
+        let rows = filtered.flatMap { cat in cat.commands.map { LibraryRow(category: cat.name, label: $0.label, command: $0.command, trust: $0.effectiveTrust.rawValue) } }
         if json {
             try ManageCli.printJSON(rows)
             return
@@ -406,7 +424,7 @@ struct ManageLibrarySubcommand: AsyncParsableCommand {
             print("\n" + cat.name.bold)
             for cmd in cat.commands {
                 let trust: String
-                switch cmd.trustLevel {
+                switch cmd.effectiveTrust {
                 case .safe: trust = "safe".green
                 case .caution: trust = "caution".yellow
                 case .destructive: trust = "destructive".red

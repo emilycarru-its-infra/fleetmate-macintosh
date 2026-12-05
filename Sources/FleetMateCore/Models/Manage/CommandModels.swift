@@ -34,6 +34,8 @@ public enum CommandTrustLevel: String, CaseIterable, Hashable, Sendable, Codable
         }
     }
 
+    public static func stricter(_ a: CommandTrustLevel, _ b: CommandTrustLevel) -> CommandTrustLevel { a.rank >= b.rank ? a : b }
+
     /// Ordering for "understated trust" checks: safe < caution < destructive.
     public var rank: Int {
         switch self {
@@ -135,6 +137,15 @@ public struct ManageCommand: Identifiable, Hashable, Sendable, Codable {
 
     /// True when the stated level is weaker than the pattern inference.
     public var trustIsUnderstated: Bool { trustLevel.rank < inferredTrust.rank }
+
+    /// The level every decision to confirm uses: the stricter of the stated and the inferred
+    /// level. A level that is missing or not recognised counts as at least caution. The stated
+    /// level is kept as it is, so `audit` still reports an understated one. The inferred level
+    /// is a guess from the text and is never used to lower a stated one.
+    public var effectiveTrust: CommandTrustLevel {
+        guard trustWasStated else { return CommandTrustLevel.stricter(inferredTrust, .caution) }
+        return CommandTrustLevel.stricter(trustLevel, inferredTrust)
+    }
 }
 
 /// A named group of library commands.

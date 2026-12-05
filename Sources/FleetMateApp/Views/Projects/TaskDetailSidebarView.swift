@@ -109,7 +109,7 @@ struct GenericTaskSidebarView: View {
                     // Description — render HTML or markdown
                     if let description = task.description, !description.isEmpty {
                         SidebarSection(title: "Description", icon: "text.alignleft") {
-                            MarkdownTextView(content: description)
+                            MarkdownTextView(content: description, trustedImages: true)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }

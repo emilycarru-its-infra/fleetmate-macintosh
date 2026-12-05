@@ -684,7 +684,7 @@ struct PullRequestDetailView: View {
             if let body = detail.body, !body.isEmpty {
                 GroupBox {
                     // Prose stops at a readable line length on a wide lightbox.
-                    MarkdownTextView(content: body)
+                    MarkdownTextView(content: body, trustedImages: true)
                         .frame(maxWidth: CGFloat(LightboxColumns.readingMax), alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(6)
@@ -736,7 +736,7 @@ struct PullRequestDetailView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                MarkdownTextView(content: comment.body)
+                MarkdownTextView(content: comment.body, trustedImages: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(4)

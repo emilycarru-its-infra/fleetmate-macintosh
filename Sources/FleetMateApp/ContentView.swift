@@ -46,7 +46,6 @@ struct ContentView: View {
             }
             if !AppEdition.current.isTicketsOnly {
                 AgentTerminalDock(store: terminals,
-                                  repos: repoOrdering.sorted(agentEntries: appState.agentRepos),
                                   defaultLaunch: appState.agentDefaultLaunch)
                     // The first time the Agent opens, its repositories and
                     // the tracked ones in Settings › Repositories are synced.

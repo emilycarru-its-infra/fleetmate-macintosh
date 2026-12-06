@@ -59,6 +59,9 @@ struct ContentView: View {
             // the tab, the Agent dock included.
             .modifier(LightboxHost(appState: appState))
             .frame(minWidth: 500, minHeight: 400)
+            .environment(\.remoteImageAccess, RemoteImageAccess(
+                tdxBase: URL(string: appState.tdxService.baseUrl),
+                load: { [weak appState] url in try? await appState?.tdxService.fetchBodyImage(url) }))
             // The window's width for the tab bar, the toolbar items' ranking,
             // and the search field pinned to the title bar: AgentsMate's.
             .agentsMainWindowChrome(windowWidth: $windowWidth,

@@ -77,4 +77,43 @@ final class CommentDraftModelTests: XCTestCase {
         model.type("")
         XCTAssertFalse(model.hasText)
     }
+
+    func testFortyKeystrokesInAReplySaveOnceAndDoNotTouchTheScreen() async throws {
+        let store = ReplyDraftStore()
+        store.saveDelay = .milliseconds(30)
+        store.entryIds = { [11, 12] }
+        var saves: [([Int: String], Set<Int>)] = []
+        store.save = { saves.append(($0, $1)) }
+        let model = store.model(for: 11)
+        var editorUpdates = 0
+        let cancel = model.objectWillChange.sink { editorUpdates += 1 }
+
+        var text = ""
+        for index in 0..<40 {
+            text += String(UnicodeScalar(UInt8(97 + index % 26)))
+            model.type(FeedReplyDraft(text: text), store: store)
+        }
+        XCTAssertTrue(store.isTyping())
+        try await Task.sleep(for: .milliseconds(200))
+
+        print("MEASURE reply keystrokes=40 diskWrites=\(saves.count) (was 40) editorUpdates=\(editorUpdates)")
+        XCTAssertEqual(saves.count, 1)
+        XCTAssertEqual(saves.first?.0[11]?.count, 40)
+        XCTAssertEqual(saves.first?.1, [11, 12])
+        XCTAssertEqual(editorUpdates, 40)
+        cancel.cancel()
+    }
+
+    func testAnEmptyReplyDraftReadsAsAbsent() {
+        let store = ReplyDraftStore()
+        store.saveDelay = .seconds(60)
+        XCTAssertNil(store[5])
+        store[5] = FeedReplyDraft(text: "hello")
+        XCTAssertEqual(store[5]?.text, "hello")
+        store[5]?.text = ""
+        XCTAssertNil(store[5])
+        store[5] = FeedReplyDraft(text: "again")
+        store[5] = nil
+        XCTAssertNil(store[5])
+    }
 }

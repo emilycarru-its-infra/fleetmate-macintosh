@@ -201,7 +201,15 @@ struct TicketsView: View {
     @State private var selectionRevision = UUID()
     @State private var commentDrafts: [Int: CommentDraft] = [:]
     @State private var commentPostErrors: [Int: String] = [:]
-    @State private var newComment = ""
+    /// The comment being written. A reference the screen does not observe, so
+    /// typing redraws the editor and nothing else; `commentHasText` is what the
+    /// screen follows.
+    @State private var commentModel = CommentDraftModel()
+    @State private var commentHasText = false
+    private var newComment: String {
+        get { commentModel.text }
+        nonmutating set { commentModel.text = newValue }
+    }
     @State private var isCommentSectionExpanded = false
     @State private var scrollToCommentToken = 0
     /// The comment to scroll to once the ticket's activity has loaded, from the Inbox.
@@ -739,14 +747,19 @@ struct TicketsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             automaticRefresh(returning: true)
         }
-        .onChange(of: newComment) { _, text in
-            if let id = selectedId { UnsentDraftStore.setComment(text, ticketId: id) }
+        .onAppear {
+            commentModel.ticketId = selectedId
+            commentModel.onHasTextChange = { commentHasText = $0 }
+            commentHasText = commentModel.hasText
         }
+        .onDisappear { commentModel.flush() }
         .onChange(of: replyDrafts) { _, drafts in
             UnsentDraftStore.setReplies(drafts.mapValues(\.text),
                                         entryIds: Set(ticketFeed.compactMap(\.id)))
         }
         .onChange(of: selectedTicketIds) { oldIds, newIds in
+            commentModel.flush()
+            commentModel.ticketId = newIds.first ?? nil
             if let oldId = oldIds.first ?? nil {
                 commentDrafts[oldId] = commentDraft.isEmpty ? nil : commentDraft
             }
@@ -2313,12 +2326,9 @@ struct TicketsView: View {
     private func addCommentSection(ticket: TdxTicket) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Group {
-                ComposerEditor(
-                    draft: $newComment,
+                CommentComposerEditor(
+                    model: commentModel,
                     focusRequested: $commentFocused,
-                    fontStyle: .body,
-                    accessibilityLabel: "Comment",
-                    height: 90,
                     isDropTargeted: isCommentDropTargeted,
                     onAttach: addCommentAttachments,
                     onDropTargeted: { isCommentDropTargeted = $0 }
@@ -2696,7 +2706,7 @@ struct TicketsView: View {
     }
 
     private var hasCommentDraft: Bool {
-        !TdxComposerBody.isBlank(draft: newComment) || !commentAttachments.isEmpty
+        commentHasText || !commentAttachments.isEmpty
     }
 
     private var activityFeed: some View {
@@ -3044,12 +3054,14 @@ struct TicketsView: View {
         let healthy = feedLoadError == nil && !detailLoadFailed
         let listInterval: TimeInterval = ticketsLoadError != nil ? 300 : returning ? 30 : 120
         let detailInterval: TimeInterval = !healthy ? 300 : returning ? 10 : 45
-        if now.timeIntervalSince(lastAutomaticListRefresh) >= listInterval, !isLoading {
+        // A refresh waits for a pause in typing, then runs on the next tick.
+        let typing = commentModel.isTyping()
+        if now.timeIntervalSince(lastAutomaticListRefresh) >= listInterval, !isLoading, !typing {
             lastAutomaticListRefresh = now
             loadTickets()
         }
         if now.timeIntervalSince(lastAutomaticDetailRefresh) >= detailInterval, let id = selectedId,
-           !isComposing, !isLoadingDetail, !isLoadingFeed, !hasEdits, !isEditingDescription, !isSaving, !isSavingDescription, !isAddingContact {
+           !isComposing, !typing, !isLoadingDetail, !isLoadingFeed, !hasEdits, !isEditingDescription, !isSaving, !isSavingDescription, !isAddingContact {
             lastAutomaticDetailRefresh = now
             loadTicketDetail(ticketId: id, preservingEdits: true)
             loadTicketFeed(ticketId: id, preservingContent: true)
@@ -3084,7 +3096,7 @@ struct TicketsView: View {
         followUpRefresh?.cancel()
         followUpRefresh = Task {
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            if selectedId == ticketId, !isLoadingDetail, !isLoadingFeed {
+            if selectedId == ticketId, !isLoadingDetail, !isLoadingFeed, !commentModel.isTyping() {
                 loadTicketDetail(ticketId: ticketId, preservingEdits: true)
                 loadTicketFeed(ticketId: ticketId, preservingContent: true)
             } else {
@@ -3121,6 +3133,8 @@ struct TicketsView: View {
                 guard detailLoadGate.accepts(request, selectedTicketId: selectedId),
                       appState.tdxService === service, appState.tdxMe?.uid == personUid else { return }
                 if let full {
+                    // Nothing is swapped in under a comment being typed.
+                    if preservingEdits && commentModel.isTyping() { return }
                     appState.replaceCachedTicket(full)
                     if preservingEdits && (hasEdits || isEditingDescription || isSaving || isSavingDescription || isAddingContact) { return }
                     detailLoadFailed = false

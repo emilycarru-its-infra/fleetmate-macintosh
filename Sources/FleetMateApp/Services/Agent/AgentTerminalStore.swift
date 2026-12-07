@@ -128,8 +128,9 @@ final class AgentTerminalStore: ObservableObject {
         try? FileManager.default.removeItem(at: brief.sessionDirectory)
         let pullRequestSource = AzureDevOpsPullRequestSource()
         self.pullRequestSource = pullRequestSource
-        lanes = AgentLaneStore(
-            configuration: .init(termProgram: "FleetMate",
+        // Built before the store, not in a closure, since a closure here would capture self
+        // before every stored property is set.
+        var laneConfiguration: AgentLaneStore.Configuration = .init(termProgram: "FleetMate",
                                  environment: [AgentBrief.contextVariable: contextPath],
                                  baseFontSize: Self.scaledBaseFontSize(),
                                  scrollback: 50_000,
@@ -168,7 +169,11 @@ final class AgentTerminalStore: ObservableObject {
                                  // The agent workspace is FleetMate's own folder, so the New
                                  // Session menus start the default agent there in one click.
                                  mainFolder: AgentWorkspace().root,
-                                 mainFolderName: "FleetMate"),
+                                 mainFolderName: "FleetMate")
+        // A specialised app holds its own sessions over the general ones on this Mac.
+        laneConfiguration.attachPriority = 20
+        lanes = AgentLaneStore(
+            configuration: laneConfiguration,
             backends: [CommandLaneBackend(id: Self.followsDefaultID, displayName: "Default Agent", command: "")],
             statusFeed: LaneStatusFeed(sources: [ClaudeAgentsStatusSource()].compactMap { $0 },
                                        presenceSources: [TmuxPresenceSource()]))

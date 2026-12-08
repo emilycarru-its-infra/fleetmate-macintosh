@@ -66,7 +66,7 @@ struct ConfirmationSheetContent: View {
                         }
                     }
                 }
-                .frame(minHeight: 60, maxHeight: 180)
+                .frame(minHeight: 60, idealHeight: Self.idealHeight(rows: words.count, row: 20), maxHeight: 180)
                 .scrollIndicators(.visible)
             } else {
                 Text(confirmed.scriptHeading).appFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -82,7 +82,7 @@ struct ConfirmationSheetContent: View {
                         }
                     }
                 }
-                .frame(minHeight: 80, maxHeight: 220)
+                .frame(minHeight: 80, idealHeight: Self.idealHeight(rows: confirmed.scriptDisplayLines.count, row: 18), maxHeight: 220)
                 .scrollIndicators(.visible)
             }
 
@@ -98,7 +98,7 @@ struct ConfirmationSheetContent: View {
                     }
                 }
             }
-            .frame(minHeight: 60, maxHeight: 160)
+            .frame(minHeight: 60, idealHeight: Self.idealHeight(rows: confirmed.targets.count, row: 18), maxHeight: 160)
             .scrollIndicators(.visible)
 
             if !confirmed.unresolved.isEmpty {
@@ -130,6 +130,12 @@ struct ConfirmationSheetContent: View {
         .padding(20)
         .frame(width: 560)
         .onAppear { cancelFocused = true }
+    }
+
+    /// Room for every row, so a short list opens with nothing cut off and a long one opens at its
+    /// largest size and scrolls. The sheet takes each box's ideal height, which is otherwise its minimum.
+    private static func idealHeight(rows: Int, row: CGFloat) -> CGFloat {
+        CGFloat(rows) * row + 8
     }
 
 }

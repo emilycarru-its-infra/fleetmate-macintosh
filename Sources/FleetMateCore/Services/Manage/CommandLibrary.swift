@@ -81,9 +81,10 @@ public enum CommandLibrary {
 
     // MARK: - Write
 
-    /// Emit the library in the shared shape. Every command states its trust,
-    /// so a library that passed through the app never has an inferred level
-    /// the next reader has to guess at.
+    /// Emit the library in the shared shape. A command writes `trust:` only when a person or the
+    /// file set it. A command with no level stays without one, so a guess from its text is never
+    /// saved as if someone had chosen it. A file that an earlier version wrote, with a guessed
+    /// level written out as a stated one, cannot be told apart from a chosen one and is read as stated.
     public static func serialize(_ categories: [CommandCategory]) throws -> String {
         // Emitted through the Node API so keys keep their order (name before
         // commands, label before command before trust) instead of being sorted.
@@ -99,8 +100,7 @@ public enum CommandLibrary {
                         mapping([
                             ("label", scalar(cmd.label)),
                             ("command", scalar(cmd.command)),
-                            ("trust", scalar(cmd.trustLevel.rawValue)),
-                        ])
+                        ] + (cmd.trustWasStated ? [("trust", scalar(cmd.trustLevel.rawValue))] : []))
                     })),
                 ])
             })),
@@ -135,6 +135,31 @@ public enum CommandLibrary {
             } else {
                 target.append(bundledCategory)
                 changed = true
+            }
+        }
+        return changed
+    }
+
+    /// Bundled command texts that were replaced, each with the text that replaced it. The old
+    /// "Forget package receipt (template)" was two `echo` commands, which a template with values
+    /// cannot be; the new one prints the same two lines with one approved command.
+    static let retiredBundledCommands: [String: String] = [
+        "echo 'Safety: run manually with exact identifier:'; echo 'sudo pkgutil --forget <PACKAGE_IDENTIFIER>'":
+            "/usr/bin/printf '%s\\n' 'Safety: run manually with exact identifier:' 'sudo pkgutil --forget <PACKAGE_IDENTIFIER>'",
+    ]
+
+    /// Give every saved command whose text is exactly a retired bundled text the text that replaced
+    /// it. A command the operator edited, even by one character, is left as it is. Returns true when
+    /// anything changed.
+    @discardableResult
+    public static func upgradeRetired(_ categories: inout [CommandCategory]) -> Bool {
+        var changed = false
+        for c in categories.indices {
+            for i in categories[c].commands.indices {
+                if let replacement = retiredBundledCommands[categories[c].commands[i].command] {
+                    categories[c].commands[i].command = replacement
+                    changed = true
+                }
             }
         }
         return changed
@@ -175,11 +200,9 @@ public enum CommandLibrary {
                         message: "trust stated as \(cmd.trustLevel.rawValue) but the command reads as \(cmd.inferredTrust.rawValue)"))
                 }
                 if let template = PlaceholderTemplate.detect(label: cmd.label, command: cmd.command) {
-                    for placeholder in template.placeholders where PlaceholderTemplate.isSensitive(placeholder) {
-                        if !cmd.command.contains("'\(placeholder)'") && !cmd.command.contains("\"\(placeholder)\"") {
-                            issues.append(CommandAuditIssue(severity: .info, category: cat.name, label: cmd.label,
-                                message: "\(placeholder) is bare; it will be single-quoted at run time"))
-                        }
+                    if let refusal = template.refusal {
+                        issues.append(CommandAuditIssue(severity: .error, category: cat.name, label: cmd.label,
+                            message: refusal.errorDescription ?? "placeholders can't be filled in"))
                     }
                 }
             }

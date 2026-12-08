@@ -56,6 +56,10 @@ struct ExecSubcommand: AsyncParsableCommand {
         
         let sshService = SecureShellService(fleetConfig: config)
         let commandString = command.joined(separator: " ")
+        if let message = RunText.refusal(for: commandString) {
+            print("[ERROR] \(message)".red)
+            throw ExitCode.failure
+        }
         
         print("Connecting to \(device)...".cyan)
         
@@ -140,6 +144,11 @@ struct BatchSubcommand: AsyncParsableCommand {
         
         guard !devices.isEmpty else {
             print("[ERROR] No devices specified.".red)
+            throw ExitCode.failure
+        }
+        
+        if let message = RunText.refusal(for: command) {
+            print("[ERROR] \(message)".red)
             throw ExitCode.failure
         }
         

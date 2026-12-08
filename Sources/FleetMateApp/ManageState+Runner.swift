@@ -28,13 +28,6 @@ extension ManageState {
         return category.commands.first { $0.id == id }
     }
 
-    /// The custom command when there is one, else the picked library command.
-    var resolvedCommandString: String {
-        let custom = customCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !custom.isEmpty { return custom }
-        return selectedCommand?.command ?? ""
-    }
-
     private func saveLibrary() {
         do {
             try CommandLibrary.save(commandCategories, to: config.commandsPath.isEmpty ? store.commandsPath : config.resolvedCommandsPath)
@@ -51,9 +44,9 @@ extension ManageState {
         return category.id
     }
 
-    func addCommand(toCategoryID categoryID: UUID, label: String, command: String, trustLevel: CommandTrustLevel) {
+    func addCommand(toCategoryID categoryID: UUID, label: String, command: String, picked: CommandTrustLevel, touched: Bool) {
         guard let index = commandCategories.firstIndex(where: { $0.id == categoryID }) else { return }
-        let entry = ManageCommand(label: label, command: command, trustLevel: trustLevel)
+        let entry = ManageCommand.added(label: label, command: command, picked: picked, touched: touched)
         commandCategories[index].commands.append(entry)
         saveLibrary()
         selectedCategoryID = categoryID
@@ -61,10 +54,12 @@ extension ManageState {
         customCommand = ""
     }
 
-    func editCommand(id: UUID, inCategoryID categoryID: UUID, label: String, command: String, trustLevel: CommandTrustLevel) {
+    /// Save an edit. The entry is looked up as it is now, not as it was when the editor opened, so a
+    /// rating added in between is not lost.
+    func editCommand(id: UUID, inCategoryID categoryID: UUID, label: String, command: String, picked: CommandTrustLevel, touched: Bool) {
         guard let categoryIndex = commandCategories.firstIndex(where: { $0.id == categoryID }),
               let index = commandCategories[categoryIndex].commands.firstIndex(where: { $0.id == id }) else { return }
-        commandCategories[categoryIndex].commands[index] = ManageCommand(id: id, label: label, command: command, trustLevel: trustLevel)
+        commandCategories[categoryIndex].commands[index] = commandCategories[categoryIndex].commands[index].edited(label: label, command: command, picked: picked, touched: touched)
         saveLibrary()
     }
 
@@ -96,37 +91,55 @@ extension ManageState {
         results = [:]
     }
 
-    /// The checked machines that answered the scan; what a run targets.
-    private var runTargets: [CommandRunner.Target] {
-        onlineSelectedComputers.compactMap { computer in
-            guard let ip = ipFor(computer) else { return nil }
-            return CommandRunner.Target(computer: computer, ip: ip)
+    /// A runner that connects with the user and port that were confirmed, not with settings read again.
+    private func makeRunner(user: String, port: Int) -> CommandRunner {
+        var shell = config.toSecureShellConfig()
+        shell.port = port
+        return CommandRunner(executor: SecureShellService(config: shell, reportMate: nil), concurrency: max(1, config.probeConcurrency), username: user, timeout: 300)
+    }
+
+    /// The machines a run would use right now, as they would be connected to: id, name,
+    /// address, user and port. A selected online machine with no address is listed apart, and
+    /// stops the whole run; it is never left out quietly.
+    func currentSnapshot() -> TargetSnapshot {
+        let user = config.resolvedSshUser
+        let port = config.toSecureShellConfig().port
+        var targets: [ConfirmedTarget] = []
+        var unresolved: [String] = []
+        let offline = selectedComputers.filter { !isOnline($0) }.map(\.displayName)
+        for computer in onlineSelectedComputers {
+            if let address = ipFor(computer), !address.isEmpty {
+                targets.append(ConfirmedTarget(computer: computer, address: address, user: user, port: port, source: scanResult(computer)?.source ?? .none))
+            } else {
+                unresolved.append(computer.displayName)
+            }
         }
+        return TargetSnapshot(targets: targets, unresolved: unresolved, offline: offline)
     }
 
-    private func makeRunner() -> CommandRunner {
-        CommandRunner(executor: makeExecutor(), concurrency: max(1, config.probeConcurrency), username: config.resolvedSshUser, timeout: 300)
+    /// Run what was confirmed, on the machines and addresses it was confirmed for, after
+    /// checking again, in this same call, that nothing changed. Nothing runs unless the result
+    /// is `.ready`, and what runs is the saved list, not a list read again.
+    @discardableResult
+    func run(_ confirmed: ConfirmedRun) -> RunAttempt {
+        let attempt = confirmed.attempt(isRunning: isRunning, current: currentSnapshot())
+        guard attempt == .ready else { return attempt }
+        guard let connection = confirmed.connection else { return .refused("The machines were not confirmed with one user and port. Nothing was started.") }
+        let targets = confirmed.targets.map(\.runnerTarget)
+        switch confirmed.payload {
+        case .package(let path, let name):
+            install(packagePath: path, name: name, targets: targets, connection: connection)
+        case .typed, .filled:
+            start(script: confirmed.script, label: confirmed.label, recordHistory: confirmed.recordHistory, targets: targets, connection: connection)
+        }
+        return .ready
     }
 
-    /// Run whatever is picked or typed on the selected online machines.
-    func startCommand() {
-        let command = resolvedCommandString
-        guard !command.isEmpty else { return }
-        run(script: command, label: selectedCommand?.label ?? command, recordHistory: true)
-    }
-
-    /// Run a literal script, for quick actions, placeholders and history.
-    func runQuickCommand(_ script: String, label: String, recordHistory: Bool = true) {
-        run(script: script, label: label, recordHistory: recordHistory)
-    }
-
-    private func run(script: String, label: String, recordHistory: Bool) {
-        guard !isRunning else { return }
-        let targets = runTargets
-        guard !targets.isEmpty else { return }
+    private func start(script: String, label: String, recordHistory: Bool, targets: [CommandRunner.Target], connection: (user: String, port: Int)) {
+        guard !isRunning, !targets.isEmpty else { return }
         if recordHistory { addToHistory(label: label, command: script) }
         beginRun(targets: targets, label: label)
-        let runner = makeRunner()
+        let runner = makeRunner(user: connection.user, port: connection.port)
         runTask = Task { [weak self] in
             await runner.run(script: script, on: targets) { event in
                 Task { @MainActor [weak self] in self?.apply(event) }
@@ -135,16 +148,13 @@ extension ManageState {
         }
     }
 
-    /// Copy a package to the selected online machines and install it.
-    func installPackage(at url: URL) {
-        guard !isRunning else { return }
-        let targets = runTargets
-        guard !targets.isEmpty else { return }
-        let label = "Install \(url.lastPathComponent)"
-        addToHistory(label: label, command: "installer -pkg \(url.lastPathComponent) -target /")
+    /// Copy a package to the confirmed machines and install it.
+    private func install(packagePath path: String, name: String, targets: [CommandRunner.Target], connection: (user: String, port: Int)) {
+        guard !isRunning, !targets.isEmpty else { return }
+        let label = "Install \(name)"
+        addToHistory(label: label, command: "installer -pkg \(name) -target /")
         beginRun(targets: targets, label: label)
-        let runner = makeRunner()
-        let path = url.path
+        let runner = makeRunner(user: connection.user, port: connection.port)
         runTask = Task { [weak self] in
             await runner.installPackage(localPath: path, on: targets) { event in
                 Task { @MainActor [weak self] in self?.apply(event) }
@@ -258,20 +268,6 @@ enum ManageQuickAction: String, CaseIterable, Identifiable {
         case .logOut: "person.fill.xmark"
         case .sleep: "moon.fill"
         case .lockScreen: "lock.fill"
-        }
-    }
-
-    func confirmation(count: Int) -> (title: String, message: String) {
-        let machines = "\(count) machine\(count == 1 ? "" : "s")"
-        switch self {
-        case .restart:
-            return ("Restart \(machines)?", "This restarts every selected online machine immediately. Unsaved work is lost.")
-        case .logOut:
-            return ("Log out the current user on \(machines)?", "This logs out whoever is signed in on each machine immediately.")
-        case .sleep:
-            return ("Sleep \(machines)?", "This puts every selected online machine to sleep immediately.")
-        case .lockScreen:
-            return ("Lock the screen on \(machines)?", "This locks the screen on every selected online machine.")
         }
     }
 

@@ -40,18 +40,19 @@ final class CommandLibraryTests: XCTestCase {
         XCTAssertEqual(cmd.trustLevel, .destructive)
     }
 
-    func testSerializeRoundTripsAndStatesEveryTrust() throws {
+    func testSerializeRoundTripsAndWritesOnlyTheTrustSomeoneSet() throws {
         let categories = try CommandLibrary.parse(Self.sample)
         let yaml = try CommandLibrary.serialize(categories)
         XCTAssertTrue(yaml.hasPrefix("categories:"), yaml)
-        XCTAssertTrue(yaml.contains("trust: destructive"), "inferred trust is written out")
+        XCTAssertFalse(categories[0].commands[2].trustWasStated)
+        XCTAssertEqual(yaml.components(separatedBy: "trust:").count - 1, categories.flatMap(\.commands).filter(\.trustWasStated).count, "only ratings someone set are written")
         let again = try CommandLibrary.parse(yaml)
         XCTAssertEqual(again.map(\.name), categories.map(\.name))
         for (a, b) in zip(again.flatMap(\.commands), categories.flatMap(\.commands)) {
             XCTAssertEqual(a.label, b.label)
             XCTAssertEqual(a.command, b.command)
             XCTAssertEqual(a.trustLevel, b.trustLevel)
-            XCTAssertTrue(a.trustWasStated)
+            XCTAssertEqual(a.trustWasStated, b.trustWasStated, "a guess stays a guess")
         }
         // Keys keep their authoring order, so diffs of the operator's file stay readable.
         let nameIndex = try XCTUnwrap(yaml.range(of: "name:")).lowerBound
@@ -116,8 +117,8 @@ final class CommandLibraryTests: XCTestCase {
         XCTAssertTrue(messages.contains { $0.contains("stated as safe but the command reads as destructive") })
         XCTAssertTrue(messages.contains { $0.contains("trust level not stated") })
         XCTAssertTrue(messages.contains { $0.contains("category has no commands") })
-        XCTAssertTrue(messages.contains { $0.contains("<PASSWORD> is bare") })
-        XCTAssertEqual(issues.filter { $0.severity == .error }.count, 3)
+        // Three structural errors, and the placeholder template, which is refused until its command is approved.
+        XCTAssertEqual(issues.filter { $0.severity == .error }.count, 4)
     }
 
     func testMalformedYamlThrowsAndEmptyIsEmpty() {
@@ -158,8 +159,12 @@ final class BundledLibraryTests: XCTestCase {
 
     func testBundledLibraryAuditsClean() throws {
         let categories = try CommandLibrary.parse(BundledCommandLibrary.yaml)
+        // Templates that take a secret stay refused. The two known ones are named here, so any other
+        // issue, or another refusal, still fails this test.
         let issues = CommandLibrary.audit(categories).filter { $0.severity >= .warning }
-        XCTAssertEqual(issues.map(\.description), [])
+        let refused = issues.filter { $0.message.hasPrefix("This command can't take values") }
+        XCTAssertEqual(refused.map(\.label).sorted(), ["Create admin account (template)", "Install outstanding macOS updates + restart"])
+        XCTAssertEqual(issues.filter { !$0.message.hasPrefix("This command can't take values") }.map(\.description), [])
     }
 
     func testBundledLibraryNeverStatesWeakerTrustThanInferred() throws {

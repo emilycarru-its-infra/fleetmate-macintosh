@@ -291,7 +291,7 @@ Scan a room and see who is online, with the address each machine was found at:
 fleetmate manage scan "Foundation Studio"
 ```
 
-Run a library command by its label, or a literal script, on every online machine in a room. Caution and destructive commands ask first unless `--yes` is given; output streams per machine:
+Run a library command by its label, or a literal script, on every online machine in a room. Caution and destructive commands ask first, showing the exact script, user, port and where each address came from, unless `--yes` is given. The question is written to the terminal in full before any answer is read, and anything typed or pasted before it appeared is discarded. It then waits until the terminal has taken all of it and clears input once more just before reading, so text that arrived while the question was being written is discarded; text pasted after that can still be taken as the answer. If the terminal's output is paused with Ctrl-S the prompt waits until it is resumed with Ctrl-Q, and Ctrl-C cancels as usual. If any of this cannot be done, nothing runs. The question needs a terminal: a pipe, a file or closed input is never an answer, so `yes | fleetmate manage run ...` is refused and `--yes` is the only way to skip it; output streams per machine:
 
 ```bash
 fleetmate manage run "Foundation Studio" "Uptime"

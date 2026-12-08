@@ -159,12 +159,11 @@ final class BundledLibraryTests: XCTestCase {
 
     func testBundledLibraryAuditsClean() throws {
         let categories = try CommandLibrary.parse(BundledCommandLibrary.yaml)
-        // Templates with placeholders stay refused until their commands are approved. The four known
-        // ones are named here, so any other issue, or a fifth refusal, still fails this test.
+        // Templates that take a secret stay refused. The two known ones are named here, so any other
+        // issue, or another refusal, still fails this test.
         let issues = CommandLibrary.audit(categories).filter { $0.severity >= .warning }
         let refused = issues.filter { $0.message.hasPrefix("This command can't take values") }
-        XCTAssertEqual(refused.map(\.label).sorted(), ["Create admin account (template)", "Forget package receipt (template)", "Forget package receipt (template)",
-                                                      "Install outstanding macOS updates + restart"])
+        XCTAssertEqual(refused.map(\.label).sorted(), ["Create admin account (template)", "Install outstanding macOS updates + restart"])
         XCTAssertEqual(issues.filter { !$0.message.hasPrefix("This command can't take values") }.map(\.description), [])
     }
 

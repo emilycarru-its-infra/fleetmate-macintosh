@@ -203,10 +203,17 @@ struct PlaceholderPlan {
                 let tokens = inner.compactMap { piece -> String? in if case .placeholder(let token) = piece { return token } else { return nil } }
                 guard !tokens.isEmpty, tokens.count <= maxPlaceholders else { return nil }
                 if case .text(let first)? = inner.first, first.unicodeScalars.first == "-" { return nil }
-                var first = true
+                // A value that starts the text or follows a space starts a word of what the text says,
+                // so a leading hyphen is refused there too.
+                var startsWord = true
                 for piece in inner {
-                    if case .placeholder(let token) = piece { occurrences.append(Occurrence(token: token, rule: rule, atWordStart: first)) }
-                    first = false
+                    switch piece {
+                    case .placeholder(let token):
+                        occurrences.append(Occurrence(token: token, rule: rule, atWordStart: startsWord))
+                        startsWord = false
+                    case .text(let text):
+                        startsWord = text.unicodeScalars.last == " "
+                    }
                 }
             }
         }

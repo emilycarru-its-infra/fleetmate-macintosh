@@ -140,6 +140,31 @@ public enum CommandLibrary {
         return changed
     }
 
+    /// Bundled command texts that were replaced, each with the text that replaced it. The old
+    /// "Forget package receipt (template)" was two `echo` commands, which a template with values
+    /// cannot be; the new one prints the same two lines with one approved command.
+    static let retiredBundledCommands: [String: String] = [
+        "echo 'Safety: run manually with exact identifier:'; echo 'sudo pkgutil --forget <PACKAGE_IDENTIFIER>'":
+            "/usr/bin/printf '%s\\n' 'Safety: run manually with exact identifier:' 'sudo pkgutil --forget <PACKAGE_IDENTIFIER>'",
+    ]
+
+    /// Give every saved command whose text is exactly a retired bundled text the text that replaced
+    /// it. A command the operator edited, even by one character, is left as it is. Returns true when
+    /// anything changed.
+    @discardableResult
+    public static func upgradeRetired(_ categories: inout [CommandCategory]) -> Bool {
+        var changed = false
+        for c in categories.indices {
+            for i in categories[c].commands.indices {
+                if let replacement = retiredBundledCommands[categories[c].commands[i].command] {
+                    categories[c].commands[i].command = replacement
+                    changed = true
+                }
+            }
+        }
+        return changed
+    }
+
     static func normalize(_ s: String) -> String {
         s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }

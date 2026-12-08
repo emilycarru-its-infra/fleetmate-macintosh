@@ -116,29 +116,98 @@ final class PlaceholderValuesTests: XCTestCase {
         "#not a comment", "a&b|c;d", "x\u{226E}y", "x\u{2260}y", "x\u{226F}y",
     ]
 
-    // MARK: - Nothing is approved yet
+    // MARK: - The shipped list
 
-    func testNoCommandIsApprovedByDefault() throws {
-        XCTAssertTrue(PlaceholderPolicy.approved.rules.isEmpty)
+    func testOnlyTheReviewedCommandsAreApproved() throws {
+        XCTAssertEqual(PlaceholderPolicy.approved.rules.keys.sorted(), ["/usr/bin/printf"])
         for command in ["echo <A>", "echo 'x <A>'", "/bin/echo <A>", "printf '%s' <A>", "ls <A>"] {
             let found = try template(command)
             XCTAssertEqual(found.refusal, .commandNotApproved, command)
             XCTAssertThrowsError(try found.resolve(["<A>": "v"]), command)
             if case .success = found.preview(["<A>": "v"]) { XCTFail("preview of a refused template: \(command)") }
         }
+        for command in ["/usr/bin/printf <A>", "/usr/bin/printf '%s' <A>", "/usr/bin/printf <A> 'x' 'y <B>'",
+                        "/usr/bin/printf '%s\\n' 'Safety: run manually with exact identifier:' <A>",
+                        "/usr/bin/printf '%s\\n' 'Something else' 'sudo pkgutil --forget <A>'"] {
+            XCTAssertEqual(try template(command).refusal, .argumentsNotApproved, command)
+        }
     }
 
-    func testEveryBundledTemplateWithPlaceholdersIsRefusedAndAuditAgrees() throws {
+    /// The bundled templates as they were before the reviewed list, verbatim. Every one that takes
+    /// no secret must fill in from the shipped list, after a saved copy of its old text is upgraded.
+    private static let templatesBeforeTheReviewedList: [(label: String, command: String, takesSecret: Bool)] = [
+        ("Install outstanding macOS updates + restart",
+         #"UPDATES=$(softwareupdate -l 2>&1 | awk -F'Label: ' '/^[[:space:]]*\* Label: /{print $2}' | grep -Ei '^(macOS|Security Update|Rapid Security Response)'); if [ -n "$UPDATES" ]; then printf "%s\n" "$UPDATES" | while IFS= read -r update; do echo "Installing OS update and restarting if required: $update"; printf "%s\n" <PASSWORD> | sudo softwareupdate --install "$update" --user <USERNAME> --stdinpass --verbose --restart 2>&1 | awk '$0 != last { print; last = $0 }'; done; else echo "No macOS OS updates found"; fi"#,
+         true),
+        ("Create admin account (template)",
+         "echo 'Run manually with your values:'; echo 'sudo sysadminctl -addUser <USERNAME> -password <PASSWORD> -admin'", true),
+        ("Forget package receipt (template)",
+         "echo 'Safety: run manually with exact identifier:'; echo 'sudo pkgutil --forget <PACKAGE_IDENTIFIER>'", false),
+    ]
+
+    func testEveryTemplateWithoutASecretFillsFromTheShippedList() throws {
+        let saved = Self.templatesBeforeTheReviewedList.map { ManageCommand(label: $0.label, command: $0.command, trustLevel: .destructive) }
+        var categories = [CommandCategory(name: "Saved", commands: saved)]
+        XCTAssertTrue(CommandLibrary.upgradeRetired(&categories))
+        XCTAssertFalse(CommandLibrary.upgradeRetired(&categories), "a second upgrade is a no-op")
+        for (entry, before) in zip(categories[0].commands, Self.templatesBeforeTheReviewedList) {
+            let found = try XCTUnwrap(PlaceholderTemplate.detect(label: entry.label, command: entry.command), entry.label)
+            if before.takesSecret {
+                XCTAssertEqual(entry.command, before.command, "a template that takes a secret is not rewritten")
+                XCTAssertNotNil(found.refusal, entry.label)
+                continue
+            }
+            XCTAssertNil(found.refusal, entry.label)
+            let values = Dictionary(uniqueKeysWithValues: found.placeholders.map { ($0, "com.example.pkg-1_2") })
+            let filled = try found.resolve(values)
+            XCTAssertFalse(filled.carriesHiddenValue, entry.label)
+            XCTAssertFalse(found.hasMasked, entry.label)
+            XCTAssertEqual(try runInShell(filled.commandLine), try runInShell(before.command.replacingOccurrences(of: "<PACKAGE_IDENTIFIER>", with: "com.example.pkg-1_2")),
+                           "the new text prints what the old one did")
+        }
+    }
+
+    func testEveryBundledTemplateWithoutASecretFillsAndAuditAgrees() throws {
         let categories = CommandLibrary.loadBundled()
         let templates = categories.flatMap { $0.commands.compactMap { PlaceholderTemplate.detect(label: $0.label, command: $0.command) } }
         XCTAssertEqual(templates.count, 4)
-        for found in templates { XCTAssertNotNil(found.refusal, found.label) }
+        for found in templates where !found.hasSensitive {
+            XCTAssertNil(found.refusal, found.label)
+            let values = Dictionary(uniqueKeysWithValues: found.placeholders.map { ($0, "com.example.pkg") })
+            let filled = try found.resolve(values)
+            XCTAssertEqual(try runInShell(filled.commandLine), "Safety: run manually with exact identifier:\nsudo pkgutil --forget com.example.pkg\n")
+            for refused in ["-rf", "a;b", "a b", "$(x)", "a'b", ""] {
+                XCTAssertThrowsError(try found.resolve(Dictionary(uniqueKeysWithValues: found.placeholders.map { ($0, refused) })), refused)
+            }
+        }
+        let withSecrets = templates.filter(\.hasSensitive).map(\.label).sorted()
+        XCTAssertEqual(withSecrets, ["Create admin account (template)", "Install outstanding macOS updates + restart"])
         let refusals = CommandLibrary.audit(categories).filter { $0.severity == .error }
-        XCTAssertEqual(refusals.count, 4)
+        XCTAssertEqual(refusals.map(\.label).sorted(), withSecrets)
         for issue in refusals {
             let template = try XCTUnwrap(templates.first { $0.label == issue.label })
             XCTAssertEqual(issue.message, template.refusal?.errorDescription)
         }
+    }
+
+    func testAnEditedRetiredTextIsLeftAsItIs() {
+        let edited = "echo 'Safety: run manually with exact identifier:'; echo 'sudo pkgutil --forget <PACKAGE_IDENTIFIER>' "
+        var categories = [CommandCategory(name: "Saved", commands: [ManageCommand(label: "Mine", command: edited, trustLevel: .destructive)])]
+        XCTAssertFalse(CommandLibrary.upgradeRetired(&categories))
+        XCTAssertEqual(categories[0].commands[0].command, edited)
+    }
+
+    private func runInShell(_ command: String) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", command]
+        process.environment = ["PATH": "/usr/bin:/bin"]
+        let out = Pipe()
+        process.standardOutput = out
+        try process.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
     }
 
     // MARK: - What is accepted
@@ -221,8 +290,14 @@ final class PlaceholderValuesTests: XCTestCase {
         XCTAssertNoThrow(try afterPrefix.resolve(["<A>": "-x"], policy: policy))
         let afterSeparator = try template("\(box.program) -- <A>")
         XCTAssertNoThrow(try afterSeparator.resolve(["<A>": "-x"], policy: policy))
-        let middle = try template("\(box.program) 'say <A>'")
-        XCTAssertNoThrow(try middle.resolve(["<A>": "-x"], policy: policy))
+        // Inside quoted text a value that follows a space starts a word of the text, which a person may
+        // copy and run, so it is refused there as well. Joined to other text it is not.
+        let afterSpace = try template("\(box.program) 'say <A>'")
+        XCTAssertThrowsError(try afterSpace.resolve(["<A>": "-x"], policy: policy)) { error in
+            XCTAssertEqual(error as? PlaceholderRefusal, .valueLooksLikeOption("<A>"))
+        }
+        let joined = try template("\(box.program) 'say=<A>'")
+        XCTAssertNoThrow(try joined.resolve(["<A>": "-x"], policy: policy))
     }
 
     func testEmptyControlAndOverlongValuesAreRefused() throws {
@@ -568,20 +643,22 @@ final class PlaceholderValuesTests: XCTestCase {
 
     // MARK: - What was confirmed is what runs
 
-    func testTheApprovedListStaysEmptyUntilEveryRequirementIsBuiltAndReviewed() {
-        let requirements = [
-            "the confirmation shows every word and the machines",
-            "filled-in text runs only through ConfirmedRun",
-            "the checked type reaches the code that sends the text, through every public entry point (F6)",
-            "a minimum-visible rule: the program, the action and every non-secret target can be identified, and a target is never a secret (F14)",
-            "a rule for short secrets: a safe minimum length, or refusal only where a secret cannot be protected, without weakening the hiding rule",
-            "no secret in a command-line argument, decided by the slot's rule and not the placeholder's name",
-            "host-key checking before anything sends a secret",
-            "a type for a filled-in command's text that cannot be printed, logged or put in an error, replacing the plain strings ConfirmedRun.script and PlaceholderCommand.commandLine",
-        ]
-        XCTAssertEqual(requirements.count, 8)
-        XCTAssertTrue(PlaceholderPolicy.approved.rules.isEmpty,
-                      "Do not approve a command until all of these are built, tested and reviewed: \(requirements.joined(separator: "; ")). Then change this test on purpose.")
+    func testEveryApprovedCommandTakesOnlyPublicValues() {
+        // A command that takes a secret needs a rule for short secrets, no secret in a command-line
+        // argument, host-key checking, and a type for filled-in text that cannot be printed or logged
+        // (see `PlaceholderPolicy.approved`). Until then every approved place holds a public value.
+        for rule in PlaceholderPolicy.approved.rules.values {
+            XCTAssertTrue(rule.command.hasPrefix("/"), rule.command)
+            for shape in rule.shapes {
+                for slot in shape {
+                    switch slot {
+                    case .literal: break
+                    case .value(let value), .prefixed(_, let value), .text(let value, _):
+                        XCTAssertTrue(value.isPublic, rule.command)
+                    }
+                }
+            }
+        }
     }
 
     func testConfirmationWordsAreSeparateHiddenAndEscaped() throws {

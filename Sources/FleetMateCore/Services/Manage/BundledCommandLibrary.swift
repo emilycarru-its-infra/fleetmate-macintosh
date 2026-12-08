@@ -337,7 +337,7 @@ categories:
         command: 'pkgutil --pkgs | head -120'
         trust: safe
       - label: Forget package receipt (template)
-        command: 'echo ''Safety: run manually with exact identifier:''; echo ''sudo pkgutil --forget <PACKAGE_IDENTIFIER>'''
+        command: '/usr/bin/printf ''%s\n'' ''Safety: run manually with exact identifier:'' ''sudo pkgutil --forget <PACKAGE_IDENTIFIER>'''
         trust: destructive
       - label: System extensions (non-Apple)
         command: 'systemextensionsctl list 2>/dev/null | grep -v com.apple || echo ''No third-party system extensions loaded'''
@@ -399,7 +399,7 @@ categories:
         command: 'pkgutil --pkgs | grep -v ''^com\.apple\.'' || echo ''No non-Apple receipts found'''
         trust: safe
       - label: Forget package receipt (template)
-        command: 'echo ''Safety: run manually with exact identifier:''; echo ''sudo pkgutil --forget <PACKAGE_IDENTIFIER>'''
+        command: '/usr/bin/printf ''%s\n'' ''Safety: run manually with exact identifier:'' ''sudo pkgutil --forget <PACKAGE_IDENTIFIER>'''
         trust: destructive
   - name: Power
     commands:

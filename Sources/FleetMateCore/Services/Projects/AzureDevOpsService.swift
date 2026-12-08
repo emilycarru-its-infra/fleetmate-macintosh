@@ -1225,14 +1225,16 @@ public class AzureDevOpsService {
         }
 
         // Push notes ("The reference refs/heads/… was updated.") restate the
-        // commit list and pile up on a busy branch, so they are dropped: by
-        // the thread's CodeReviewThreadType when it has one, else by text.
+        // commit list and pile up on a busy branch, so they are dropped. Only
+        // system comments are ever dropped, one at a time: a person's comment
+        // stays whatever its thread's (client-settable) type says.
         let comments: [PullRequestComment] = threads.value
-            .filter { $0.isDeleted != true && !PullRequestSystemNotes.isHiddenThreadType($0.threadType) }
+            .filter { $0.isDeleted != true }
             .flatMap { thread in
                 (thread.comments ?? [])
                     .filter { !($0.content ?? "").isEmpty }
-                    .filter { !($0.commentType == "system" && PullRequestSystemNotes.isRefUpdateText($0.content ?? "")) }
+                    .filter { !PullRequestSystemNotes.isPushNote(commentType: $0.commentType, text: $0.content ?? "",
+                                                                 threadType: thread.threadType) }
                     .map { comment in
                         PullRequestComment(
                             id: "\(thread.id)-\(comment.id ?? 0)",

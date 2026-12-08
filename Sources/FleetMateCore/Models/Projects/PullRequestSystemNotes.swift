@@ -18,6 +18,14 @@ public enum PullRequestSystemNotes {
         threadType?.lowercased() == "refupdate"
     }
 
+    /// Whether one comment is a push note to hide. Only a system comment can
+    /// be: one in a RefUpdate thread, or one whose text is the push sentence.
+    /// A person's comment is never hidden, whatever its thread claims to be.
+    public static func isPushNote(commentType: String?, text: String, threadType: String?) -> Bool {
+        guard commentType?.lowercased() == "system" else { return false }
+        return isHiddenThreadType(threadType) || isRefUpdateText(text)
+    }
+
     /// "The reference refs/heads/<branch> was updated.", in plain text or HTML.
     public static func isRefUpdateText(_ text: String) -> Bool {
         plainText(text).range(of: #"^The reference refs/\S+ was updated\.?$"#,

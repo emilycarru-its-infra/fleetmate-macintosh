@@ -26,4 +26,16 @@ final class PullRequestSystemNotesTests: XCTestCase {
         XCTAssertEqual(entries.map(\.text), ["Policy status updated", "Example User voted 10"])
         XCTAssertEqual(entries.map(\.count), [2, 1])
     }
+
+    func testOnlySystemCommentsAreHiddenEvenInARefUpdateThread() {
+        XCTAssertTrue(PullRequestSystemNotes.isPushNote(commentType: "system", text: "Example User updated the source branch",
+                                                        threadType: "RefUpdate"))
+        XCTAssertTrue(PullRequestSystemNotes.isPushNote(commentType: "system",
+                                                        text: "The reference refs/heads/x was updated.", threadType: nil))
+        XCTAssertFalse(PullRequestSystemNotes.isPushNote(commentType: "text", text: "Please rename this.",
+                                                         threadType: "RefUpdate"))
+        XCTAssertFalse(PullRequestSystemNotes.isPushNote(commentType: "text",
+                                                         text: "The reference refs/heads/x was updated.", threadType: nil))
+        XCTAssertFalse(PullRequestSystemNotes.isPushNote(commentType: nil, text: "hi", threadType: "RefUpdate"))
+    }
 }

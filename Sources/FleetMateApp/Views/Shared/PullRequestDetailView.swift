@@ -701,7 +701,7 @@ struct PullRequestDetailView: View {
     private func commentsSection(_ detail: PullRequestDetail) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             let conversation = detail.comments.filter { !$0.isSystem }
-            let system = detail.comments.filter(\.isSystem)
+            let system = PullRequestSystemNotes.entries(detail.comments)
 
             if !conversation.isEmpty {
                 sectionHeader("Comments", count: conversation.count)
@@ -711,11 +711,16 @@ struct PullRequestDetailView: View {
             }
             if !system.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(system) { comment in
-                        Text(comment.body.strippedOfHtml)
-                            .appFont(.caption)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                    ForEach(system) { entry in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(entry.text)
+                                .textSelection(.enabled)
+                            if entry.count > 1 {
+                                Text("×\(entry.count)").monospacedDigit()
+                            }
+                        }
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -1224,11 +1224,15 @@ public class AzureDevOpsService {
             }
         }
 
+        // Push notes ("The reference refs/heads/… was updated.") restate the
+        // commit list and pile up on a busy branch, so they are dropped: by
+        // the thread's CodeReviewThreadType when it has one, else by text.
         let comments: [PullRequestComment] = threads.value
-            .filter { $0.isDeleted != true }
+            .filter { $0.isDeleted != true && !PullRequestSystemNotes.isHiddenThreadType($0.threadType) }
             .flatMap { thread in
                 (thread.comments ?? [])
                     .filter { !($0.content ?? "").isEmpty }
+                    .filter { !($0.commentType == "system" && PullRequestSystemNotes.isRefUpdateText($0.content ?? "")) }
                     .map { comment in
                         PullRequestComment(
                             id: "\(thread.id)-\(comment.id ?? 0)",
@@ -1336,6 +1340,22 @@ public class AzureDevOpsService {
         let id: Int
         let isDeleted: Bool?
         let comments: [AzdoPrThreadComment]?
+        let properties: [String: AzdoThreadProperty]?
+
+        /// The system thread's kind, such as RefUpdate or VoteUpdate.
+        var threadType: String? { properties?["CodeReviewThreadType"]?.value }
+    }
+
+    /// One thread property, `{"$type": …, "$value": …}`; only text is kept.
+    private struct AzdoThreadProperty: Decodable {
+        let value: String?
+
+        private enum Keys: String, CodingKey { case value = "$value" }
+
+        init(from decoder: Decoder) throws {
+            let container = try? decoder.container(keyedBy: Keys.self)
+            value = (try? container?.decodeIfPresent(String.self, forKey: .value)) ?? nil
+        }
     }
 
     private struct AzdoPrThreadComment: Decodable {

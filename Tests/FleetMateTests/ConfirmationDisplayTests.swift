@@ -196,8 +196,8 @@ final class ConfirmationDisplayTests: XCTestCase {
         //
         // Order, in `finish()`:
         //  1. While the master reader still drains output (so nothing waits on unread output), write a newline
-        //     through the master to end a read the decider is still waiting in, then wait for the decider to
-        //     return, with a time limit.
+        //     through the master every 50 ms, until the decider returns or three seconds pass. One newline is
+        //     not enough: the decider clears waiting input just before it reads, which can discard it.
         //  2. Only then wake the reader through its own pipe and wait for it to finish, with a time limit.
         //  3. Only then close the master, then the slave. Each descriptor has one owner and is closed once.
         // If a thread does not finish in time the test fails clearly, and nothing it could still be using is
@@ -221,7 +221,17 @@ final class ConfirmationDisplayTests: XCTestCase {
                 loop: while true {
                     if poll(&fds, 2, -1) < 0 { if errno == EINTR { continue }; break }
                     if fds[1].revents != 0 { break loop }
-                    if fds[0].revents & Int16(POLLIN) != 0 { if read(own, &buffer, buffer.count) <= 0 { break loop } }
+                    if fds[0].revents & Int16(POLLIN) != 0 {
+                        // Two readers can share one master, and both are told there is input when only one will
+                        // get it. Under a lock, ask again without waiting and read only if input is still there,
+                        // so the other reader never blocks in read().
+                        self.readLock.lock()
+                        var again = pollfd(fd: own, events: Int16(POLLIN), revents: 0)
+                        let ready = poll(&again, 1, 0) > 0 && again.revents & Int16(POLLIN) != 0
+                        let n = ready ? read(own, &buffer, buffer.count) : 1
+                        self.readLock.unlock()
+                        if n <= 0 { break loop }
+                    }
                     else if fds[0].revents != 0 { break loop }
                 }
                 close(own); close(wakeRead)
@@ -231,6 +241,7 @@ final class ConfirmationDisplayTests: XCTestCase {
         }
 
         private var readers: [Reader] = []
+        let readLock = NSLock()
         var deciderExited = DispatchSemaphore(value: 0)
         var deciderStarted = false
         private var masterClosed = false
@@ -272,8 +283,14 @@ final class ConfirmationDisplayTests: XCTestCase {
             lock.lock(); let started = deciderStarted; let stopped = leaked; let masterGone = masterClosed; lock.unlock()
             if stopped { return }
             if started {
-                if !masterGone { var newline: UInt8 = 10; _ = write(master, &newline, 1) }
-                if deciderExited.wait(timeout: .now() + 3) != .success { markLeaked("the code under test did not return"); return }
+                // The code clears waiting input twice before it reads, so a newline that arrives before the second
+                // clear is discarded. Send one every 50 ms until it returns, rather than one that may be lost.
+                var returned = false
+                for _ in 0..<60 {
+                    if !masterGone { var newline: UInt8 = 10; _ = write(master, &newline, 1) }
+                    if deciderExited.wait(timeout: .now() + .milliseconds(50)) == .success { returned = true; break }
+                }
+                if !returned { markLeaked("the code under test did not return"); return }
                 lock.lock(); deciderStarted = false; lock.unlock()
             }
             guard stopReaders() else { markLeaked("a reader did not finish"); return }

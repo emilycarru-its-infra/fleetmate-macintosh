@@ -33,7 +33,16 @@ final class DevelopmentModel: ObservableObject {
     @Published var selectedRepo: String?
     @Published var selectedCommitRepo: String?
     @Published var selectedPipelineRepo: String?
-    @Published var onlyMine = false
+    /// Pull requests I created, review or took part in. Turning it on turns
+    /// Others off.
+    @Published var onlyMine = false {
+        didSet { if onlyMine, onlyOthers { onlyOthers = false } }
+    }
+    /// The opposite of Mine: pull requests someone else opened. Turning it on
+    /// turns Mine off.
+    @Published var onlyOthers = false {
+        didSet { if onlyOthers, onlyMine { onlyMine = false } }
+    }
     /// Pulls list layout: one list by last modified (the default), or
     /// sections per repository. Remembered across launches.
     @Published var pullsGroupedByRepo = UserDefaults.standard.bool(forKey: "development.pulls.grouped") {
@@ -545,6 +554,9 @@ final class DevelopmentModel: ObservableObject {
         if onlyMine {
             rows = rows.filter { !$0.relations.isDisjoint(with: [.createdByMe, .assignedToMe, .involved]) }
         }
+        if onlyOthers {
+            rows = rows.filter { !$0.relations.contains(.createdByMe) }
+        }
         return rows
     }
 
@@ -688,6 +700,7 @@ final class DevelopmentModel: ObservableObject {
             selectedSource = nil
             selectedRepo = nil
             onlyMine = false
+            onlyOthers = false
         case .commit:
             segment = .commits
         case .azureDevOpsRun, .gitHubRun, .azureDevOpsPipeline:
@@ -1321,6 +1334,10 @@ private struct DevelopmentContent: View {
                     model.onlyMine.toggle()
                 }
                 .help("Only pull requests I created, review or took part in")
+                chip(title: "Others", count: nil, tint: .accentColor, isSelected: model.onlyOthers) {
+                    model.onlyOthers.toggle()
+                }
+                .help("Only pull requests someone else opened")
                 if model.repositoryOptions.count > 1 || model.selectedRepo != nil {
                     RepoFilterMenu(selection: $model.selectedRepo, entries: model.repositoryOptions)
                         .layoutPriority(-1)

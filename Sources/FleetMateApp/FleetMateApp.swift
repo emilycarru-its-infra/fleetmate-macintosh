@@ -35,23 +35,24 @@ struct FleetMateApp: App {
                 .appFontScale(fontScale)
                 .onOpenURL { url in appState.open(url) }
                 .task {
-                    if AppEdition.current != .ticketsMate { appState.development.startPipelineRefresh(appState: appState) }
+                    if AppEdition.current != .ticketsMate { appState.devMate.start() }
                     await appState.preloadAllData()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    if !AppEdition.current.isTicketsOnly { appState.development.checkPipelineFreshness(appState: appState) }
+                    if !AppEdition.current.isTicketsOnly { appState.devMate.development.refreshRunsIfDue(visible: appState.selectedTab == .development) }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { _ in
-                    if !AppEdition.current.isTicketsOnly { appState.development.checkPipelineFreshness(appState: appState) }
+                    if !AppEdition.current.isTicketsOnly { appState.devMate.development.refreshRunsIfDue(visible: appState.selectedTab == .development) }
                 }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
-                    if !AppEdition.current.isTicketsOnly { appState.development.checkPipelineFreshness(appState: appState) }
+                    if !AppEdition.current.isTicketsOnly { appState.devMate.development.refreshRunsIfDue(visible: appState.selectedTab == .development) }
                 }
         }
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             FleetMateCommands(appState: appState)
+            FleetDevMateCommands()
         }
 
         // What FleetMate asked each service to do: Window ▸ Activity Log (⌥⌘L).
@@ -168,11 +169,11 @@ class AppState: ObservableObject {
 
     /// While the lightbox is up, Back and Forward (⌘[ / ⌘]) move through
     /// its breadcrumbs instead, and never change the tab behind it.
-    var canGoBack: Bool { lightboxHistory.map(\.canGoBack) ?? !tabBackStack.isEmpty }
-    var canGoForward: Bool { lightboxHistory.map(\.canGoForward) ?? !tabForwardStack.isEmpty }
+    var canGoBack: Bool { loadedDevMate?.lightboxCanGoBack ?? !tabBackStack.isEmpty }
+    var canGoForward: Bool { loadedDevMate?.lightboxCanGoForward ?? !tabForwardStack.isEmpty }
 
     func goBack() {
-        if lightboxHistory != nil { lightboxHistory?.back(); return }
+        if loadedDevMate?.lightboxBack() == true { return }
         guard let previous = tabBackStack.popLast() else { return }
         isNavigatingTabHistory = true
         tabForwardStack.append(selectedTab)
@@ -181,7 +182,7 @@ class AppState: ObservableObject {
     }
 
     func goForward() {
-        if lightboxHistory != nil { lightboxHistory?.forward(); return }
+        if loadedDevMate?.lightboxForward() == true { return }
         guard let next = tabForwardStack.popLast() else { return }
         isNavigatingTabHistory = true
         tabBackStack.append(selectedTab)
@@ -201,9 +202,6 @@ class AppState: ObservableObject {
             closeLightbox()
         }
     }
-    /// What the lightbox shows and how it got there; nil while it is closed.
-    /// See `AppState+Lightbox.swift`.
-    @Published var lightboxHistory: LightboxHistory<FleetMateLink>?
     /// The most recent menu command, for the visible tab to act on.
     /// See `AppCommand` for why this is a broadcast rather than a direct call.
     @Published var pendingCommand: AppCommandRequest?
@@ -218,13 +216,6 @@ class AppState: ObservableObject {
     /// Snipe-IT asset to open in the Inventory tab on arrival — the exact
     /// deep link from Recent Activity and global search.
     @Published var navigateToAssetId: Int?
-    /// DevOps work item to open in the Projects tab on arrival.
-    @Published var navigateToWorkItemId: Int?
-    /// GitHub twin of navigateToWorkItemId: the issue's web URL, which is
-    /// how the Projects tab identifies a GitHub task.
-    @Published var navigateToGitHubIssueUrl: String?
-    /// A `fleetmate://` pull, commit or pipeline link for Development to open.
-    @Published var pendingDevelopmentLink: FleetMateLink?
     /// Bumped by ⌘K; the toolbar search field takes focus on each change.
     @Published var globalSearchFocusRequest = 0
     /// Bumped by ⌘F; the toolbar search field takes focus filtering the tab.
@@ -290,7 +281,6 @@ class AppState: ObservableObject {
     /// `@example.edu` identity, never a shared or managed one -- so the panel shows
     /// which account is signed in rather than just a display name.
     @Published var devOpsSsoUserEmail: String?
-    @Published var devOpsProjectReady = false
     /// The last DevOps sign-in attempt failed; cleared when another starts.
     @Published private(set) var devOpsSignInFailed = false
     private var devOpsSsoViewModel: DevOpsSsoLoginViewModel?
@@ -365,24 +355,19 @@ class AppState: ObservableObject {
     /// refetch through aze costs a serialized container exec per call.
     @Published var cachedGroupDevices: [String: [EntraDevice]] = [:]
 
-    /// The dashboard's pull request queue.
-    ///
-    /// Owned here rather than by DashboardView because ContentView swaps
-    /// `tabContent` wholesale on every tab change, which destroys the view and
-    /// any @StateObject it holds. The queue would come back empty and refetch
-    /// each time you returned to the Dashboard — a visible flash of "DevOps 0 /
-    /// GitHub 0" and a spinner where a populated list had been. Living on
-    /// AppState, it survives tab switches like the other caches.
-    let pullRequestQueue = PullRequestQueueModel()
-
-    /// The dashboard's task tables (DevOps work items + GitHub issues) —
-    /// AppState-owned for the same tab-switch-survival reason as the PR queue.
-    let dashboardTasks = DashboardTasksModel()
     /// The numbers behind every tab's Widgets row, kept across tab switches.
     let widgetMetrics = WidgetMetrics()
-    /// Development tab: the wide PR queue, GitHub inbox and activity feed,
-    /// kept across tab switches.
-    let development = DevelopmentModel()
+    /// The Development and Projects tabs: DevMate's views over FleetMate's
+    /// services, kept across tab switches.
+    var devMate: FleetDevMate {
+        if let loadedDevMate { return loadedDevMate }
+        let made = FleetDevMate(appState: self)
+        loadedDevMate = made
+        return made
+    }
+    /// Nil until something first needs Development or Projects, so
+    /// TicketsMate never builds them.
+    private(set) var loadedDevMate: FleetDevMate?
     /// The Handbook and the shared agent skills, from FleetMate's own copies.
     let knowledge = KnowledgeStore()
 
@@ -401,13 +386,6 @@ class AppState: ObservableObject {
         knowledge.restart(config) { [weak self] in await self?.devOpsService.currentToken() }
     }
 
-    /// Everything the Projects tab loads from Azure DevOps and GitHub.
-    ///
-    /// Same reasoning as `pullRequestQueue` above: BoardsView kept all of this in
-    /// `@State`, so being destroyed on every tab switch threw the work items away
-    /// and refetched them from scratch. Projects was the last tab not sharing the
-    /// cache the others use.
-    @Published var projects = ProjectsCache()
 
 
     // Cache timestamps
@@ -546,6 +524,7 @@ class AppState: ObservableObject {
             // Reinitialize services
             graphService = GraphService(config: config)
             devOpsService = AzureDevOpsService(config: config)
+            loadedDevMate?.update(devOps: devOpsService, config: config)
             devOpsSsoService = DevOpsSsoService(tenantId: config.devopsTenantId ?? config.graphTenantId)
             ticketInbox.stop()
             cachedTickets = []
@@ -1040,46 +1019,13 @@ class AppState: ObservableObject {
                 }
             }
 
-            // Preload Projects (DevOps work items + GitHub issues).
-            //
-            // Same token guard as work items above: a registry built before the
-            // DevOps token lands would return GitHub issues only, and marking the
-            // cache loaded would leave Projects looking half-empty until a manual
-            // refresh. Better to let BoardsView load it on demand in that case.
-            let ghEnabled = config.tasks?.providers.github?.enabled == true
-            let azdoReady = config.isDevOpsConfigured && devOpsService.hasValidToken
-            if projects.loadedAt == nil, azdoReady || (ghEnabled && !config.isDevOpsConfigured) {
-                group.addTask { @MainActor in
-                    dbg.info("Preloading projects...", category: "preload")
-                    do {
-                        let config = try FleetMateConfig.load()
-                        let registry = await self.makeTaskRegistry(config: config)
+            // Projects reads itself through DevMate; start it now so the tab
+            // opens on rows rather than a spinner.
+            if !AppEdition.current.isTicketsOnly { devMate.projects.preload() }
 
-                        let bucketsByProvider = await registry.listAllBuckets()
-                        self.projects.buckets = Array(Set(
-                            bucketsByProvider.values.flatMap { $0.map(\.name) }
-                        )).sorted()
-
-                        var filter = TaskFilter()
-                        filter.includeClosed = true
-                        filter.limit = 500
-                        self.projects.allTasks = await registry.listTasks(filter: filter)
-                        self.projects.syncEnabled =
-                            (config.tasks?.planner != nil) || (config.tasks?.markdown != nil)
-                        self.projects.loadedAt = Date()
-                        dbg.info("Projects preloaded: \(self.projects.allTasks.count) tasks", category: "preload")
-                    } catch {
-                        dbg.error("Projects preload FAILED: \(error)", category: "preload")
-                    }
-                }
-            }
         }
         dbg.info("preloadAllData finished", category: "preload")
 
-        // Shared queries load after the fan-out above: they need the resolved
-        // project, and their own fan-out (one WIQL per query) is heavy enough
-        // not to race the first-paint loads.
-        await preloadSharedQueries()
 
         // Probe auth status for all configured systems
         await authManager.probeAll(
@@ -1678,90 +1624,12 @@ class AppState: ObservableObject {
             } catch {
                 dbg.warn("[DevOps] Project discovery failed (non-fatal): \(error)", category: "devops-sso")
             }
-            // Signal that DevOps is ready — BoardsView observes this to reload
-            await MainActor.run { self.devOpsProjectReady = true }
-            await self.preloadSharedQueries()
+            // DevOps is ready: Projects lists every project.
+            await self.loadedDevMate?.loadProjectList()
         }
     }
 
-    /// Load every Shared Query in the resolved DevOps project and run them
-    /// all concurrently into the Projects cache. Called from the launch
-    /// preload and again when DevOps auth lands; BoardsView delegates here so
-    /// the view and the preload share one implementation.
-    func preloadSharedQueries(force: Bool = false) async {
-        guard config.isDevOpsConfigured else { return }
-        guard devOpsService.hasValidToken else {
-            projects.queriesLoadError = "Not signed in to Azure DevOps."
-            return
-        }
-        let project = devOpsService.resolvedProject
-        guard !project.isEmpty else {
-            dbg.debug("Shared queries preload: no resolved project yet", category: "preload")
-            projects.queriesLoadError = "No Azure DevOps project resolved yet."
-            return
-        }
-        if !force, projects.queriesLoadedAt != nil { return }
-        // The launch preload and the Projects tab can both land here; one
-        // fan-out of 35 concurrent query runs at a time is plenty.
-        guard !sharedQueriesLoadInFlight else { return }
-        sharedQueriesLoadInFlight = true
-        defer { sharedQueriesLoadInFlight = false }
-        let service = devOpsService
 
-        do {
-            let queries = try await service.getSharedQueries(project: project)
-
-            let runsById = await withTaskGroup(of: (String, StoredQueryRun)?.self) { group in
-                for query in queries {
-                    group.addTask {
-                        do {
-                            let run = try await service.runStoredQuery(id: query.id, project: project)
-                            return (query.id, run)
-                        } catch {
-                            dbg.warn("Query '\(query.name)' failed: \(error)", category: "preload")
-                            return nil
-                        }
-                    }
-                }
-                var collected: [String: StoredQueryRun] = [:]
-                for await result in group {
-                    if let (id, run) = result { collected[id] = run }
-                }
-                return collected
-            }
-
-            var display: [String: QueryRunDisplay] = [:]
-            for query in queries {
-                guard let run = runsById[query.id] else { continue }
-                let rows = run.rows.map {
-                    QueryDisplayRow(
-                        task: $0.item.asUnifiedTask(),
-                        depth: $0.depth,
-                        hasChildren: $0.hasChildren,
-                        queryId: query.id
-                    )
-                }
-                display[query.id] = QueryRunDisplay(
-                    query: query,
-                    rows: rows,
-                    truncated: run.truncated,
-                    areaBucket: QueryRunDisplay.areaBucket(rows: rows, queryName: query.name)
-                )
-            }
-            projects.sharedQueries = queries
-            projects.queryRuns = display
-            projects.queriesLoadedAt = Date()
-            projects.queriesLoadError = nil
-            let rowCount = display.values.reduce(0) { $0 + $1.rows.count }
-            dbg.info("Shared queries preloaded: \(display.count)/\(queries.count) queries, \(rowCount) rows", category: "preload")
-        } catch {
-            dbg.error("Shared queries preload FAILED: \(error)", category: "preload")
-            projects.queriesLoadError = error.localizedDescription
-            // The request was refused, not answered — surface it on the auth
-            // panel too, so the shield says why the tab is empty.
-            authManager.update(.devops, state: .failed(message: error.localizedDescription))
-        }
-    }
 
     /// Handle SSO authentication failure or cancellation
     func handleDevOpsSsoFailure(_ error: String?) {

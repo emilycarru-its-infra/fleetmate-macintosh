@@ -57,7 +57,8 @@ struct ContentView: View {
         }
             // Work items, issues, pull requests, commits and runs open over
             // the tab, the Agent dock included.
-            .modifier(LightboxHost(appState: appState))
+            .modifier(FleetDevMateLightboxes(devMate: AppEdition.current.isTicketsOnly ? nil : appState.devMate))
+            .environment(\.lightbox, LightboxAction { [weak appState] link in appState?.openLightbox(link) })
             .frame(minWidth: 500, minHeight: 400)
             .environment(\.remoteImageAccess, RemoteImageAccess(
                 tdxBase: URL(string: appState.tdxService.baseUrl),
@@ -281,8 +282,8 @@ struct ContentView: View {
         case .manage:    ManageView(manage: appState.manageState)
         case .inventory: AssetsView()
         case .tickets:   TicketsView()
-        case .projects:  BoardsView()
-        case .development: DevelopmentView()
+        case .projects:  FleetProjectsTab(devMate: appState.devMate)
+        case .development: FleetDevelopmentTab(devMate: appState.devMate)
         case .identity:  IdentityView()
         case .teams:     TeamsView()
         }

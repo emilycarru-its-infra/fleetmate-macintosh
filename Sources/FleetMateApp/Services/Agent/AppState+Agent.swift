@@ -27,7 +27,7 @@ extension AppState {
             guard let self else { return }
             self.terminals.hide()
             self.selectedTab = .development
-            self.development.segment = .repos
+            self.devMate.development.segment = .repos
         }
         // A pull request chip in the Agent Inbox opens in the lightbox, as a
         // pull request link anywhere else in FleetMate does.
@@ -57,9 +57,9 @@ extension AppState {
             .sink { [weak self] in self?.terminals.pullRequestSource.matcher = $0 }
             .store(in: &terminals.subscriptions)
         let changes: [AnyPublisher<Void, Never>] = [
-            development.$segment.map { _ in () }.eraseToAnyPublisher(),
-            development.$selectedPullRequest.map { _ in () }.eraseToAnyPublisher(),
-            development.repos.$selectedId.map { _ in () }.eraseToAnyPublisher(),
+            devMate.development.$segment.map { _ in () }.eraseToAnyPublisher(),
+            devMate.development.$selectedPull.map { _ in () }.eraseToAnyPublisher(),
+            devMate.development.repos.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             authManager.$systems.map { _ in () }.eraseToAnyPublisher(),
             NotificationCenter.default.publisher(for: .repoRegistryChanged).map { _ in () }.eraseToAnyPublisher(),
         ]
@@ -102,8 +102,8 @@ extension AppState {
     func agentStartDirectory() -> String {
         let fm = FileManager.default
         var isDir: ObjCBool = false
-        if selectedTab == .development, development.segment == .repos,
-           let path = development.repos.selectedPath,
+        if selectedTab == .development, let devMate = loadedDevMate, devMate.development.segment == .repos,
+           let path = devMate.development.repos.selectedRepository.map({ ($0.path as NSString).expandingTildeInPath }),
            fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {
             return path
         }
@@ -115,25 +115,26 @@ extension AppState {
         var selection = agentSelection.map {
             AgentWhereabouts.Selection(kind: $0.kind, id: $0.id, title: $0.title, fields: $0.fields)
         }
-        if selectedTab == .development {
+        if selectedTab == .development, let devMate = loadedDevMate {
+            let development = devMate.development
             segment = development.segment.rawValue
             switch development.segment {
             case .repos:
-                if let repo = development.repos.selected {
+                if let repo = development.repos.selectedRepository {
                     var fields: [String: String] = [:]
-                    fields["path"] = repo.local?.path
-                    fields["remote"] = (repo.local?.remoteUrl ?? repo.catalog?.cloneUrl)
-                        .map(AgentWhereabouts.redactRemote)
-                    fields["defaultBranch"] = repo.defaultBranch
-                    selection = .init(kind: "repository", id: repo.key.id, title: repo.key.displayName,
+                    fields["path"] = (repo.path as NSString).expandingTildeInPath
+                    fields["remote"] = repo.remote.map(AgentWhereabouts.redactRemote)
+                    selection = .init(kind: "repository", id: repo.id, title: repo.remote ?? repo.name,
                                       fields: fields.compactMapValues { $0 })
                 }
             case .pullRequests:
-                if let pr = development.selectedPullRequest {
-                    selection = .init(kind: "pullRequest", id: "\(pr.repository)#\(pr.number)", title: pr.title,
-                                      fields: ["repository": "\(pr.container)/\(pr.repository)",
-                                               "sourceBranch": pr.sourceBranch, "targetBranch": pr.targetBranch,
-                                               "url": pr.webUrl, "author": pr.authorName])
+                if let id = development.selectedPull, let pr = development.allPulls.first(where: { $0.id == id }) {
+                    var fields = ["repository": pr.repo, "url": pr.url]
+                    fields["sourceBranch"] = pr.headBranch
+                    fields["targetBranch"] = pr.baseBranch
+                    fields["author"] = pr.author
+                    selection = .init(kind: "pullRequest", id: "\(pr.repo)#\(pr.number)", title: pr.title,
+                                      fields: fields.compactMapValues { $0 })
                 }
             default:
                 break

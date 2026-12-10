@@ -21,6 +21,8 @@ final class FleetDevMate: ObservableObject {
     private(set) var azureProjects: FleetAzureProjects?
     private weak var appState: AppState?
     private var projectsKey = ""
+    /// The project each linked work item was found in.
+    private var workItemProjects: [Int: String] = [:]
     /// The last global search's hits, by result id.
     var searchHits: [String: DevLightboxItem] = [:]
     var issueHits: [String: DMWorkItem.ID] = [:]
@@ -198,13 +200,14 @@ final class FleetDevMate: ObservableObject {
         return names
     }
 
-    /// Runs each shared query once in the background, as FleetMate's launch
-    /// did, so the Queries list is grouped by area from the first look.
+    /// Reads, in the background, only the shared queries whose area is not
+    /// yet known or whose text has changed since, so the Queries list is
+    /// grouped by area without running every query at each launch.
     private func primeQueryAreas(_ azure: FleetAzureProjects?) {
         guard let azure else { return }
         Task.detached(priority: .utility) {
             guard let queries = try? await azure.savedQueries() else { return }
-            for query in queries.prefix(60) {
+            for query in queries.prefix(60) where !azure.queryAreas.isKnown(query) {
                 _ = try? await azure.results(of: query)
             }
         }
@@ -277,7 +280,11 @@ final class FleetDevMate: ObservableObject {
     func open(_ link: FleetMateLink) -> Bool {
         switch link {
         case .workItem(let id):
-            projects.openLightbox(DMWorkItemReference(container: azureContainer(forWorkItem: id), number: id).id)
+            Task { [weak self] in
+                guard let self else { return }
+                let container = await azureContainer(forWorkItem: id)
+                projects.openLightbox(DMWorkItemReference(container: container, number: id).id)
+            }
             return true
         case .gitHubIssue(_, let repo, let number):
             projects.openLightbox(container: repo, number: number)
@@ -289,10 +296,17 @@ final class FleetDevMate: ObservableObject {
         }
     }
 
-    /// Azure work item ids are unique across the organization; the item is
-    /// read from whichever project holds it, the default one first.
-    private func azureContainer(forWorkItem id: Int) -> String {
-        services.config.devopsProject ?? projects.configuration.containers.first ?? ""
+    /// The project a work item belongs to. A link carries only the id, which
+    /// is unique across the organization, so the item says which project
+    /// holds it (System.TeamProject); the default project stands in when it
+    /// cannot be read.
+    private func azureContainer(forWorkItem id: Int) async -> String {
+        if let known = workItemProjects[id] { return known }
+        let fallback = services.config.devopsProject ?? projects.configuration.containers.first ?? ""
+        guard let project = try? await services.devOps.getWorkItem(id: id)?.fields?.teamProject,
+              !project.isEmpty else { return fallback }
+        workItemProjects[id] = project
+        return project
     }
 
     /// Opens the link's item in its tab, with the list around it.

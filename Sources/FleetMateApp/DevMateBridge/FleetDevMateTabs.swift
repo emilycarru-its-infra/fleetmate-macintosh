@@ -12,6 +12,8 @@ struct FleetDevelopmentTab: View {
     var body: some View {
         let development = devMate.development
         DMDevelopmentView(model: development, controls: .paneWithoutSearch)
+            // The window toolbar's Graphs button (⌥⌘G) shows and hides them.
+            .devMateGraphsButtonHidden()
             .onDevOpsSignIn(appState) { development.refreshIfOlder(than: 0) }
             // The toolbar's search field filters the tab (⌘F), as every tab's does.
             .tabSearch(text: Binding(get: { development.search }, set: { development.search = $0 }),
@@ -43,6 +45,7 @@ struct FleetProjectsTab: View {
                 .onAppear { appState.handbookReminders.load(appState: appState) }
         }
         .id(ObjectIdentifier(devMate.projects))
+        .devMateGraphsButtonHidden()
         .tabSearch(text: Binding(get: { devMate.projects.query.search }, set: { devMate.projects.query.search = $0 }),
                    prompt: "Search work items or #id")
         .onDevOpsSignIn(appState) { Task { await devMate.loadProjectList() } }

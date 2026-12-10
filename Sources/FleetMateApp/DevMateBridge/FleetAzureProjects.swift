@@ -207,9 +207,22 @@ enum FleetWorkItemPatch {
 /// them: the area most of its results sit in (the second part of the area
 /// path, "Project\Team\Sub" giving "Team"), or the "Heading - Name"
 /// convention before it has run, or General.
+///
+/// What a query's results said is kept between launches, against the
+/// query's text, so a query is read for its area once and again only after
+/// someone edits it.
 final class FleetQueryAreas: @unchecked Sendable {
+    private struct Entry: Codable { var area: String; var text: String? }
+    static let defaultsKey = "fleetmate.projects.queryAreas"
     private let lock = NSLock()
-    private var areas: [String: String] = [:]
+    private let defaults: UserDefaults
+    private var entries: [String: Entry]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        entries = defaults.data(forKey: Self.defaultsKey)
+            .flatMap { try? JSONDecoder().decode([String: Entry].self, from: $0) } ?? [:]
+    }
 
     func record(_ items: [DMWorkItem], for query: WorkQuerySummary) {
         var counts: [String: Int] = [:]
@@ -218,11 +231,20 @@ final class FleetQueryAreas: @unchecked Sendable {
             counts[String(parts.count >= 2 ? parts[1] : parts[0]), default: 0] += 1
         }
         guard let best = counts.max(by: { ($0.value, $1.key) < ($1.value, $0.key) })?.key else { return }
-        lock.withLock { areas[query.id] = best }
+        let data: Data? = lock.withLock {
+            entries[query.id] = Entry(area: best, text: query.text)
+            return try? JSONEncoder().encode(entries)
+        }
+        if let data { defaults.set(data, forKey: Self.defaultsKey) }
+    }
+
+    /// Whether the query's area is known for its current text.
+    func isKnown(_ query: WorkQuerySummary) -> Bool {
+        lock.withLock { entries[query.id].map { $0.text == query.text } ?? false }
     }
 
     func group(for query: WorkQuerySummary) -> String {
-        if let known = lock.withLock({ areas[query.id] }) { return known }
+        if let known = lock.withLock({ entries[query.id]?.area }) { return known }
         for separator in [" - ", " \u{2014} "] {
             if let range = query.title.range(of: separator) { return String(query.title[..<range.lowerBound]) }
         }

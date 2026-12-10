@@ -5,10 +5,9 @@ import Foundation
 /// (every repository or project with recent runs) every fifteen minutes, and
 /// between discoveries each refresh reads two of those sources in turn plus
 /// up to two of the runs still going, wherever they are. DevMate's policy
-/// sets the cadence (15 s while Pipelines shows active runs, else 60 s); the
-/// first registry repository it asks about in a refresh does the reading
-/// for every source, and the rest return nothing, which DevMate's merge
-/// takes as "no change".
+/// sets the cadence (15 s while the window shows and runs are active, else
+/// 60 s) and asks each host's `refreshDiscoveredRuns` between discoveries;
+/// DevMate's merge updates the rows that come back and keeps the rest.
 final class FleetRunRotation: @unchecked Sendable {
     private let lock = NSLock()
     private var sources: [String] = []

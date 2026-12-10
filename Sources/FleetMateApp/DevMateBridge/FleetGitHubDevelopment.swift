@@ -51,12 +51,17 @@ struct FleetGitHubDevelopment: DevelopmentProvider {
     func commits(in repo: DevRepo) throws -> [DevCommit] { [] }
     func commits(in repo: DevRepo, since date: Date?) throws -> [DevCommit] { [] }
 
-    /// Between discoveries, the runs of a registry repository that has a run
-    /// in progress, or that was last read over two minutes ago. Everything
-    /// else keeps the rows already showing.
-    /// FleetMate's rotation: two discovered repositories and two active runs
-    /// per refresh, read by whichever registry repository is asked first.
-    func runs(in repo: DevRepo) throws -> [DevPipelineRun] {
+    /// Registry repositories have no reads of their own: their runs come
+    /// with discovery and the rotation below, as every other repository's do.
+    func runs(in repo: DevRepo) throws -> [DevPipelineRun] { [] }
+
+    /// FleetMate's rotation, between discoveries: two discovered repositories
+    /// and two active runs per refresh, wherever they are.
+    func refreshDiscoveredRuns() async throws -> [DevPipelineRun]? {
+        try await rotatedRuns()
+    }
+
+    private func rotatedRuns() async throws -> [DevPipelineRun] {
         guard rotation.claimTick() else { return [] }
         let since = Date().addingTimeInterval(-Self.runWindow)
         let actions = actions
@@ -65,7 +70,7 @@ struct FleetGitHubDevelopment: DevelopmentProvider {
             return parts.count == 2 ? (parts[0], parts[1]) : nil
         }
         let targets = rotation.nextActive()
-        let found: [PipelineRun] = try FleetBlocking.run(timeout: 60) {
+        let found: [PipelineRun] = try await { () async throws -> [PipelineRun] in
             var rows: [PipelineRun] = []
             if !repos.isEmpty {
                 let result = await actions.getRecentRuns(repositories: repos, since: since)
@@ -77,7 +82,7 @@ struct FleetGitHubDevelopment: DevelopmentProvider {
                 if let fresh = try? await actions.getRun(owner: run.container, repo: name, runId: run.runId) { rows.append(fresh) }
             }
             return rows
-        }
+        }()
         rotation.note(found)
         return found.map { FleetDevMapping.run($0, services: services) }
     }

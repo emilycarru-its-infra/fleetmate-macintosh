@@ -53,16 +53,23 @@ struct FleetAzureDevelopment: DevelopmentProvider {
     func commits(in repo: DevRepo) throws -> [DevCommit] { [] }
     func commits(in repo: DevRepo, since date: Date?) throws -> [DevCommit] { [] }
 
-    /// FleetMate's rotation: two projects and the active runs of two
-    /// projects per refresh, read by whichever registry repository is asked
-    /// first.
-    func runs(in repo: DevRepo) throws -> [DevPipelineRun] {
+    /// Registry repositories have no reads of their own: their runs come
+    /// with discovery and the rotation below, as every other repository's do.
+    func runs(in repo: DevRepo) throws -> [DevPipelineRun] { [] }
+
+    /// FleetMate's rotation, between discoveries: two projects and the active
+    /// runs of two projects per refresh.
+    func refreshDiscoveredRuns() async throws -> [DevPipelineRun]? {
+        try await rotatedRuns()
+    }
+
+    private func rotatedRuns() async throws -> [DevPipelineRun] {
         guard services.isDevOpsConfigured, rotation.claimTick() else { return [] }
         let since = Date().addingTimeInterval(-FleetGitHubDevelopment.runWindow)
         let devOps = devOps
         let projects = rotation.nextSources()
         let active = rotation.nextActiveByProject()
-        let found: [PipelineRun] = try FleetBlocking.run(timeout: 60) {
+        let found: [PipelineRun] = try await { () async throws -> [PipelineRun] in
             guard await devOps.ensureValidToken() else { throw FleetDevError("Sign in to Azure DevOps to see its runs.") }
             var rows: [PipelineRun] = []
             for project in projects {
@@ -72,7 +79,7 @@ struct FleetAzureDevelopment: DevelopmentProvider {
                 rows += try await devOps.getPipelineRuns(project: group.project, buildIds: group.ids)
             }
             return rows
-        }
+        }()
         rotation.note(found)
         return found.map { FleetDevMapping.run($0, services: services) }
     }

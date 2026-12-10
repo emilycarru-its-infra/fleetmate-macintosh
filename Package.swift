@@ -29,7 +29,7 @@ let package = Package(
         // The agent terminal: lane sidebar, terminals, status feed and dock.
         // Pinned to a commit on AgentsMate's main. A pin pull
         // request moves it and DevMate's together.
-        .package(url: "https://github.com/focusedsystems/agentsmate.git", revision: "4950da495cf6bf1f186cd72fc8bf6d3e4ff7b95d"),
+        .package(url: "https://github.com/focusedsystems/agentsmate.git", revision: "5b76bc267cbf988a9b00371115a22c4f36fa2004"),
         // The run view: stages, jobs and steps with the selected step's log,
         // and the approval card. Pinned to a commit on DevMate's main.
         .package(url: "https://github.com/focusedsystems/devmate.git", revision: "2fb8a8521d54d547be60f46d7859b71ba445c57a"),

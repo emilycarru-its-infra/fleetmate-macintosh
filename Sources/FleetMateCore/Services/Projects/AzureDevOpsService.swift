@@ -579,6 +579,22 @@ public class AzureDevOpsService {
         return item
     }
 
+    /// Applies JSON-patch operations to a work item the way `updateWorkItem`
+    /// does, with `bypassRules=true`, for callers that build their own
+    /// operations. 7.1 so Markdown multiline fields are accepted.
+    public func patchWorkItem(id: Int, operations: [[String: Any]]) async throws {
+        guard !operations.isEmpty else { return }
+        dbg.info("AzDO patchWorkItem(\(id)) \(operations.count) ops", category: "azdo")
+        let body = try JSONSerialization.data(withJSONObject: operations)
+        _ = try await requestData(
+            "PATCH",
+            path: "/_apis/wit/workitems/\(id)?bypassRules=true&api-version=7.1",
+            body: body,
+            contentType: "application/json-patch+json",
+            orgLevel: true
+        )
+    }
+
     // MARK: - Sprints / Iterations
 
     public func getSprints(forceRefresh: Bool = false) async throws -> [Sprint] {

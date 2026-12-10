@@ -1080,6 +1080,8 @@ public class TdxService {
 
         let fileURL = directory.appendingPathComponent(attachment.displayName)
         try data.write(to: fileURL, options: .atomic)
+        // Mark it as downloaded, so Gatekeeper checks it before it opens.
+        TdxImageStaging.quarantine(fileURL)
         return fileURL
     }
 

@@ -9,8 +9,10 @@ extension AppTab {
     /// offered only on these.
     var hasWidgets: Bool {
         switch self {
-        case .development, .projects, .devices, .inventory, .tickets: true
-        case .reporting, .manage, .identity, .teams: false
+        case .devices, .inventory, .tickets: true
+        // DevMate's Development view has its own Graphs button, and Projects
+        // shows its tiles on Mine.
+        case .development, .projects, .reporting, .manage, .identity, .teams: false
         }
     }
 

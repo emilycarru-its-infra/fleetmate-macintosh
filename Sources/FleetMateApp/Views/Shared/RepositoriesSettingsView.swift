@@ -478,7 +478,9 @@ struct RepositoriesSettingsView: View {
         let tracked = model.records.filter(\.isTracked).count
         var text = "\(model.records.count) repositories, \(local) on this Mac, \(tracked) tracked. Tracked repositories appear in Development › Repos."
         if let fetchedAt = model.fetchedAt {
-            text += " Catalog updated \(DevelopmentView.relative(fetchedAt))."
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .abbreviated
+            text += " Catalog updated \(formatter.localizedString(for: fetchedAt, relativeTo: Date()))."
         }
         return text
     }

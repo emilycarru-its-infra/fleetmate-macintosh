@@ -41,23 +41,18 @@ extension AppState {
 
     // MARK: Lightbox
 
-    /// Present the lightbox on `link`, or, when it is already up, add `link`
-    /// to its trail.
+    /// Present DevMate's lightbox on `link`, or, when it is already up, add
+    /// `link` to its trail.
     func openLightbox(_ link: FleetMateLink) {
+        guard !AppEdition.current.isTicketsOnly else { return }
         collapseAgentDock(for: .inApp)
-        if lightboxHistory == nil {
-            lightboxHistory = LightboxHistory(link)
-        } else {
-            lightboxHistory?.push(link)
-        }
+        devMate.open(link)
     }
 
     func closeLightbox() {
-        if lightboxHistory != nil { lightboxHistory = nil }
-    }
-
-    func showLightboxCrumb(at position: Int) {
-        lightboxHistory?.go(to: position)
+        guard let devMate = loadedDevMate else { return }
+        devMate.development.closeLightbox()
+        devMate.projects.closeLightbox()
     }
 
     /// Close the lightbox and show `link` in the tab it lives in, with the
@@ -65,65 +60,14 @@ extension AppState {
     func openInHomeTab(_ link: FleetMateLink) {
         closeLightbox()
         switch link {
-        case .workItem(let id):
-            navigateToWorkItemId = id
+        case .workItem, .gitHubIssue:
             navigateToTab = .projects
-        case .gitHubIssue(let owner, let repo, let number):
-            navigateToGitHubIssueUrl = "https://github.com/\(owner)/\(repo)/issues/\(number)"
-            navigateToTab = .projects
+            devMate.openInTab(link)
         case .pullRequest, .commit, .azureDevOpsRun, .azureDevOpsPipeline, .gitHubRun:
-            pendingDevelopmentLink = link
             navigateToTab = .development
+            devMate.openInTab(link)
         case .device, .asset, .ticket, .user, .group, .reporting:
             follow(link)
-        }
-    }
-
-    /// A link clicked inside the lightbox: anything it can show is added to
-    /// its trail, any other `fleetmate://` link goes to its tab, and web pages
-    /// FleetMate has no view for open in the browser.
-    func lightboxOpenURL(_ url: URL) -> OpenURLAction.Result {
-        let scheme = url.scheme?.lowercased()
-        if scheme == FleetMateLink.scheme || scheme == AppEdition.current.linkScheme {
-            guard let link = try? FleetMateLink.parse(url) else { return .discarded }
-            follow(link)
-            return .handled
-        }
-        if scheme == "http" || scheme == "https" {
-            if let link = try? FleetMateLink.parseWeb(url), link.opensInLightbox {
-                openLightbox(link)
-                return .handled
-            }
-            collapseAgentDock(for: .outsideApp)
-            return .systemAction(BrowserLink.forBrowser(url))
-        }
-        return .systemAction(url)
-    }
-
-    /// A short name for a crumb: the item's title when a list already holds
-    /// it, otherwise its id.
-    func lightboxTitle(for link: FleetMateLink) -> String {
-        switch link {
-        case .workItem(let id):
-            let cached = (cachedMyWorkItems + cachedWorkItems).first { $0.id == id }?.fields?.title
-            return cached.map { "#\(id) \($0)" } ?? "Work item #\(id)"
-        case .gitHubIssue(_, let repo, let number):
-            return "\(repo) #\(number)"
-        case .pullRequest(let host, let number):
-            let repo = host.repositoryName
-            let cached: UnifiedPullRequest? = development.queue.pullRequests
-                .first { $0.number == number && $0.repository == repo }
-            if let cached { return "!\(number) \(cached.title)" }
-            return "\(repo) !\(number)"
-        case .commit(let host, let sha):
-            return "\(host.repositoryName) \(sha.prefix(7))"
-        case .azureDevOpsRun(_, let runId), .gitHubRun(_, _, let runId):
-            let cached = development.pipelineRuns.first { $0.runId == runId }
-            return cached.map { "\($0.pipelineName) \($0.runNumber)" } ?? "Run \(runId)"
-        case .azureDevOpsPipeline(_, let definitionId):
-            return "Pipeline \(definitionId)"
-        case .device, .asset, .ticket, .user, .group, .reporting:
-            return link.url.absoluteString
         }
     }
 

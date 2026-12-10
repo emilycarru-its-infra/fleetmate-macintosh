@@ -81,7 +81,7 @@ struct FleetMateCommands: Commands {
     /// A run's outline is on screen, so Back and Forward step through what was
     /// read there before they leave the tab.
     private var runDetailHasKeyboard: Bool {
-        runDetail != nil && appState.selectedTab == .development && appState.development.segment == .pipelines
+        runDetail != nil && appState.selectedTab == .development && appState.devMate.development.segment == .pipelines
     }
 
     var body: some Commands {
@@ -110,7 +110,7 @@ struct FleetMateCommands: Commands {
             Divider()
 
             Button("Find") {
-                if let runDetail, appState.selectedTab == .development, appState.development.segment == .pipelines,
+                if let runDetail, appState.selectedTab == .development, appState.devMate.development.segment == .pipelines,
                    runDetail.selection != nil {
                     runDetail.requestFind()
                 } else {
@@ -198,20 +198,8 @@ struct FleetMateCommands: Commands {
                 Divider()
             }
 
-            if !AppEdition.current.isTicketsOnly {
-                Menu("Sort Queries By") {
-                    QuerySortMenuItems()
-                }
-                .disabled(selectedTab != .projects || !appState.config.isDevOpsConfigured)
-                // Development › Pulls grouped by repository. The model lives on
-                // AppState, so these act on it directly.
-                Button("Expand All Groups") { appState.development.setAllPullGroups(collapsed: false) }
-                    .disabled(selectedTab != .development)
-                Button("Collapse All Groups") { appState.development.setAllPullGroups(collapsed: true) }
-                    .disabled(selectedTab != .development)
-
-                Divider()
-            }
+            // Sorting queries and expanding pull groups are in DevMate's
+            // Projects and Development menus.
 
             Button("Show Filters") { appState.perform(.toggleFilters) }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
@@ -222,8 +210,16 @@ struct FleetMateCommands: Commands {
 
             Divider()
 
-            Button("Refresh") { appState.perform(.refresh) }
+            // Projects has its own Refresh (⌘R) in its menu.
+            Button("Refresh") {
+                if selectedTab == .development {
+                    Task { await appState.devMate.development.loadAll(force: true) }
+                } else {
+                    appState.perform(.refresh)
+                }
+            }
                 .keyboardShortcut("r", modifiers: .command)
+                .disabled(selectedTab == .projects)
 
             Divider()
 
@@ -288,13 +284,13 @@ struct FleetMateCommands: Commands {
     private var newItemTitle: String {
         switch selectedTab {
         case .tickets:  "New Ticket…"
-        case .projects: "New Work Item…"
         default:        "New"
         }
     }
 
+    /// Projects makes new items from its own menu (⌘N), DevMate's.
     private var canCreateInSelectedTab: Bool {
-        selectedTab == .tickets || selectedTab == .projects
+        selectedTab == .tickets
     }
 
     /// Every tab has a search field — the Dashboard's is the global
@@ -305,9 +301,9 @@ struct FleetMateCommands: Commands {
         [.devices, .inventory, .tickets].contains(selectedTab)
     }
 
-    /// Projects has no filter popover but does have filters to clear.
+    /// Projects clears its filters from its own menu (⇧⌘K), DevMate's.
     private var hasFilters: Bool {
-        hasFilterPanel || selectedTab == .projects
+        hasFilterPanel
     }
 
     private var hasListAndBoard: Bool {

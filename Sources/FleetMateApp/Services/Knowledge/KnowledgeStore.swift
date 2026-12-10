@@ -34,6 +34,8 @@ final class KnowledgeStore: ObservableObject {
 
     var isHandbookConfigured: Bool { handbookMirror != nil }
     var isSkillsConfigured: Bool { hubMirror != nil }
+    /// The agents hub checkout, for DevMate's Skills list.
+    var hubFolder: URL? { hubMirror?.localURL }
 
     func configure(_ config: FleetMateConfig) {
         // The DevOps sign-in only ever goes to the DevOps server.

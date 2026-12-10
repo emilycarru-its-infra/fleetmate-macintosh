@@ -12,12 +12,24 @@ public struct PullRequestDetail: Sendable {
     public var files: [DiffFile]
     /// True when the file list or a file's content was capped for size.
     public var truncated: Bool
+    /// The head commit it was read at, when the host says.
+    public var headSHA: String?
+    /// The branch it merges into, when the host says.
+    public var baseRef: String?
+    /// The base commit, when the host says.
+    public var baseSHA: String?
 
     public init(body: String? = nil,
                 commits: [PullRequestCommit] = [],
                 comments: [PullRequestComment] = [],
                 files: [DiffFile] = [],
-                truncated: Bool = false) {
+                truncated: Bool = false,
+                headSHA: String? = nil,
+                baseRef: String? = nil,
+                baseSHA: String? = nil) {
+        self.headSHA = headSHA
+        self.baseRef = baseRef
+        self.baseSHA = baseSHA
         self.body = body
         self.commits = commits
         self.comments = comments

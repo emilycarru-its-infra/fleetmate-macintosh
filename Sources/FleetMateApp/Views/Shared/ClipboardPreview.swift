@@ -69,29 +69,3 @@ struct ClipboardAnchorView: NSViewRepresentable {
     }
     func updateNSView(_ view: NSView, context: Context) { anchor.view = view }
 }
-
-struct CopyTitleLinkButton: View {
-    @StateObject private var anchor = ClipboardAnchor()
-    let title: String
-    let link: String?
-
-    var body: some View {
-        Button {
-            guard let link, let payload = TitleLinkCopy(title: title, link: link) else { return }
-            let item = NSPasteboardItem()
-            item.setString(payload.text, forType: .string)
-            item.setString(payload.html, forType: .html)
-            NSPasteboard.general.clearContents()
-            if NSPasteboard.general.writeObjects([item]) {
-                ClipboardPreview.show(payload.text, heading: "Copied title and link", anchor: anchor.view)
-            }
-        } label: {
-            Image(systemName: "square.on.square")
-        }
-        .buttonStyle(.plain)
-        .background(ClipboardAnchorView(anchor: anchor).accessibilityHidden(true))
-        .disabled(link.flatMap { TitleLinkCopy(title: title, link: $0) } == nil)
-        .help("Copy title and link")
-        .accessibilityLabel("Copy title and link")
-    }
-}

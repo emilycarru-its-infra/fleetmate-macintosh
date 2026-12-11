@@ -6,9 +6,10 @@ import FleetMateCore
 /// Every in-app link ends up here: a `fleetmate://` URL from the system (a
 /// browser page, a chat message, a link clicked in the Agent terminal, which
 /// SwiftTerm hands to the system), a search hit, a dashboard row, or a link
-/// clicked inside the lightbox itself. Work items, issues, pull requests,
-/// commits and pipeline runs open in the lightbox; devices, assets, tickets,
-/// people and Reporting pages open in their tab.
+/// clicked inside the lightbox itself. Pull requests, commits and pipeline
+/// runs open in the lightbox; work items and issues open in Projects, selected
+/// in the list; devices, assets, tickets, people and Reporting pages open in
+/// their tab.
 extension AppState {
 
     /// Show what `link` names, in the lightbox when it has a view for it,

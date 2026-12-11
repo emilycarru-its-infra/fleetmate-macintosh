@@ -180,6 +180,9 @@ final class FleetDevMate: ObservableObject {
         let model = ProjectsModel(provider: provider, configuration: configuration)
         model.onSendToAgent = { [weak self] contexts in self?.sendToAgent(contexts) }
         model.onOpenForeign = { [weak self] url in self?.routeForeign(url) ?? false }
+        // A work item opened from anywhere shows in the Projects tab, selected
+        // in its list, and Back returns to the tab the person was on.
+        model.onShowProjects = { [weak appState] in appState?.navigateToTab = .projects }
         model.onAuthRequired = { [weak self] in await self?.signInToDevOps() ?? false }
         projects = model
         projectsLightboxWatch = model.$lightbox.sink { [weak appState] _ in appState?.objectWillChange.send() }
@@ -234,6 +237,10 @@ final class FleetDevMate: ObservableObject {
         let link: FleetMateLink?
         if scheme == FleetMateLink.scheme || scheme == AppEdition.current.linkScheme {
             link = try? FleetMateLink.parse(url)
+        } else if case .workItem? = try? FleetMateLink.parseWeb(url) {
+            // A work item's web address, such as one in a pull request's
+            // description, opens here rather than going out to the system.
+            link = try? FleetMateLink.parseWeb(url)
         } else {
             link = nil
         }
@@ -274,8 +281,9 @@ final class FleetDevMate: ObservableObject {
         }
     }
 
-    /// Opens a pull request, commit, run, work item or issue link in DevMate's
-    /// lightbox. False for any other link.
+    /// Opens a pull request, commit or run link in DevMate's lightbox, and a
+    /// work item or issue in the Projects tab, selected in its list. False
+    /// for any other link.
     @discardableResult
     func open(_ link: FleetMateLink) -> Bool {
         switch link {

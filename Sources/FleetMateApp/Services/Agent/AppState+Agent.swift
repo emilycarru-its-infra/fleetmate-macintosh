@@ -39,6 +39,13 @@ extension AppState {
         terminals.lanes.onOpenLink = { [weak self] url, _ in
             self?.openTerminalLink(url) ?? false
         }
+        // A work item clicked anywhere in the lanes, an Azure Boards reference
+        // included, opens in FleetMate's own Projects tab, never another app.
+        AgentsMateRouting.showWorkItems(address: { [weak self] url in self?.openTerminalLink(url) ?? false },
+                                        reference: { [weak self] reference in
+                                            guard let id = Int(reference.dropFirst(3)) else { return }
+                                            self?.openTerminalLink(.workItem(id: id))
+                                        })
 
         // Azure DevOps pull requests the agents post are looked up with the
         // app's own Azure DevOps sign-in, in the configured organization only.
@@ -74,10 +81,14 @@ extension AppState {
     /// link FleetMate has no view for, which then opens in its default app.
     func openTerminalLink(_ url: URL) -> Bool {
         guard let link = try? FleetMateLink.parseWeb(url), link.opensInLightbox else { return false }
+        openTerminalLink(link)
+        return true
+    }
+
+    func openTerminalLink(_ link: FleetMateLink) {
         terminals.hide()
         NSApplication.shared.windows.first { $0.identifier?.rawValue == "main" }?.makeKeyAndOrderFront(nil)
         openLightbox(link)
-        return true
     }
 
     /// Show a pull request an agent posted: in the lightbox over the main

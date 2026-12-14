@@ -130,7 +130,10 @@ struct AgentWorkspaceMenuContent: View {
         }
         Divider()
         Button("Add Missing Repos") { store.addMissingReposToBaseline() }
-        Button("Regenerate Repos Workspace") { store.regenerateBaselineWorkspace() }
+        AgentSidebarResetButton(store: store.lanes, title: "Regenerate Repos Workspace…",
+                                help: "Closes idle and stale rows and loads the Repos workspace; active, unread and pinned rows stay. Sessions keep running.") {
+            store.regenerateBaselineWorkspace()
+        }
         Divider()
         Button("Edit Workspaces File") { AgentTerminalDock.openWorkspacesFile(reveal: false) }
         Button("Show Workspaces File in Finder") { AgentTerminalDock.openWorkspacesFile(reveal: true) }

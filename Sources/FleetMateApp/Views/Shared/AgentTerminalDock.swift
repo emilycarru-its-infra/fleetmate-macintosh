@@ -3,8 +3,8 @@ import AppKit
 import AgentsMate
 import FleetMateCore
 
-/// The terminal under the tab: AgentsMate's dock, with FleetMate's new
-/// session and workspaces menus in its list header. Drag the divider to
+/// The terminal under the tab: AgentsMate's dock, with FleetMate's
+/// workspaces menu in its list header; the + menu is AgentsMate's own. Drag the divider to
 /// resize, to the bottom or double-click it to hide, near the top to fill
 /// the window. The toolbar's Agent button, ⌘J and ⌃` bring it back in its
 /// last mode.
@@ -16,10 +16,7 @@ struct AgentTerminalDock: View {
 
     var body: some View {
         AgentLaneDock(store: store.lanes, labels: AgentTerminalStore.labels) {
-            HStack(spacing: 2) {
-                newSessionMenu
-                workspacesMenu
-            }
+            workspacesMenu
         } empty: {
             emptyState
         }
@@ -45,22 +42,6 @@ struct AgentTerminalDock: View {
         store.isMaximized = false
         let available = NSApp.keyWindow?.contentLayoutRect.height ?? 800
         UserDefaults.standard.set(max(120, (available - 36) / 2), forKey: store.lanes.keys.dockHeight)
-    }
-
-    /// AgentsMate's New Session menu, the same items in the same order as in
-    /// every other app: Claude, Codex and Terminal (zsh), the sections, then
-    /// Open Past Session and Open Session by ID.
-    private var newSessionMenu: some View {
-        Menu {
-            AgentNewSessionMenuItems(store: store.lanes)
-        } label: {
-            Label("New Session", systemImage: "plus").labelStyle(.iconOnly)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Start a session: pick an agent, then a folder")
-        .accessibilityLabel("New Session")
     }
 
     private var workspacesMenu: some View {

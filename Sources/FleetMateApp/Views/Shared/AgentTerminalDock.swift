@@ -98,7 +98,7 @@ struct AgentWorkspaceMenuContent: View {
         if file.workspaces.isEmpty {
             Text("No Saved Workspaces")
             if store.hasRepoCheckouts {
-                Button("Create Workspace from Repos") { store.regenerateBaselineWorkspace() }
+                Button("Create Workspace from Repos") { _ = store.regenerateBaselineWorkspace() }
             } else {
                 Button("Clone a Repository in Repos…") { store.showRepos?() }
             }
@@ -131,9 +131,8 @@ struct AgentWorkspaceMenuContent: View {
         Divider()
         Button("Add Missing Repos") { store.addMissingReposToBaseline() }
         AgentSidebarResetButton(store: store.lanes, title: "Regenerate Repos Workspace…",
-                                help: "Closes idle and stale rows and loads the Repos workspace; active, unread and pinned rows stay. Sessions keep running.") {
-            store.regenerateBaselineWorkspace()
-        }
+                                help: "Closes idle and stale rows and loads the Repos workspace; active, unread and pinned rows stay. Sessions keep running.",
+                                regenerating: { store.regenerateBaselineWorkspace() })
         Divider()
         Button("Edit Workspaces File") { AgentTerminalDock.openWorkspacesFile(reveal: false) }
         Button("Show Workspaces File in Finder") { AgentTerminalDock.openWorkspacesFile(reveal: true) }

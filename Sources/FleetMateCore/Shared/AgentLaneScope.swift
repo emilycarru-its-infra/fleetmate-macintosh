@@ -88,6 +88,12 @@ public struct AgentLaneScope: Equatable, Sendable {
         return repositories.contains { Self.isWorktree(path, of: $0) }
     }
 
+    /// How many of `workspace`'s sessions work in these folders: the rows the
+    /// sidebar would list from it.
+    public func listedSessionCount(in workspace: TerminalWorkspace) -> Int {
+        workspace.sections.flatMap(\.sessions).filter { contains(directory: $0.directory) }.count
+    }
+
     /// Whether `path` is a worktree of `repository`, or inside one.
     static func isWorktree(_ path: String, of repository: String) -> Bool {
         worktreeFolders.contains { folder in

@@ -223,6 +223,9 @@ final class AgentTerminalStore: ObservableObject {
             guard let self else { return nil }
             return self.backendID(for: self.defaultLaunch.command)
         }
+        // The Repos rows are the app's own: a sidebar reset keeps them, and a
+        // close the shared list remembers never takes one away again.
+        lanes.isGeneratedRow = { [weak self] lane in self?.rows[lane.id] != nil }
         lanes.willCloseLane = { [weak self] lane, attached in
             guard let self, let row = self.rows[lane.id] else { return .remove }
             // A running repository row detaches and stays; an idle one goes.
@@ -369,12 +372,16 @@ final class AgentTerminalStore: ObservableObject {
     /// Set the folders whose sessions are FleetMate's, and look for Detached
     /// sessions again when they change.
     func updateLaneFolders() {
-        // The rendered registry says which folders are this app's. The Repos
-        // workspace is every tracked checkout, so it is only the fallback.
-        let scope = AgentAppsRepoRegistry.loadCurrent().map {
+        if laneFolders.set(laneScope(baseline: workspaceFile.baseline)) { lanes.sweepForDetachedSessions() }
+    }
+
+    /// The folders whose sessions are FleetMate's. The rendered registry says
+    /// which folders are this app's. The Repos workspace is every tracked
+    /// checkout, so it is only the fallback.
+    private func laneScope(baseline: TerminalWorkspace?) -> AgentLaneScope {
+        AgentAppsRepoRegistry.loadCurrent().map {
             AgentLaneScope(registry: $0, hub: AgentHosts.load()?.hub?.name, workspaceRoot: workspace.root.path)
-        } ?? AgentLaneScope(baseline: workspaceFile.baseline, workspaceRoot: workspace.root.path)
-        if laneFolders.set(scope) { lanes.sweepForDetachedSessions() }
+        } ?? AgentLaneScope(baseline: baseline, workspaceRoot: workspace.root.path)
     }
 
     /// Get a lane ready to start: settle a row that follows the default,
@@ -914,11 +921,21 @@ final class AgentTerminalStore: ObservableObject {
     }
 
     /// Rebuild the Repos workspace from the checkouts now, keeping its name
-    /// and place; every other workspace is left alone.
-    func regenerateBaselineWorkspace() {
+    /// and place; every other workspace is left alone. Returns the Repos rows
+    /// the list holds afterwards. When the rebuilt workspace would list no row
+    /// here, nothing is written and it fails, so a sidebar reset closes nothing.
+    @discardableResult
+    func regenerateBaselineWorkspace() -> SidebarRegeneration {
         guard var baseline = TerminalWorkspaceBaseline.make(from: repoCheckouts()) else {
-            workspaceFileError = "No repositories are checked out yet. Clone one in Development › Repos."
-            return
+            let message = "No repositories are checked out yet. Clone one in Development › Repos."
+            workspaceFileError = message
+            return .failed(message)
+        }
+        guard laneScope(baseline: baseline).listedSessionCount(in: baseline) > 0 else {
+            let message = "None of the \(baseline.sessionCount) checked-out repositories is one of FleetMate's, "
+                + "so the Repos workspace was left as it was."
+            workspaceFileError = message
+            return .failed(message)
         }
         writeWorkspaces { file in
             file.generateFromRepos = nil
@@ -933,7 +950,13 @@ final class AgentTerminalStore: ObservableObject {
             rows.removeValue(forKey: id)
             lanes.close(id, origin: .system)   // a row left the workspace
         }
+        updateLaneFolders()
         applyBaselineToList()
+        // The rows just closed and added again, and any an earlier close took
+        // away, are not taken away again by a close the shared list remembers.
+        let loaded = Set(rows.keys)
+        lanes.forgetSharedCloses(of: loaded)
+        return .loaded(loaded)
     }
 
     /// Add checkouts the Repos workspace lacks, keeping every edit to it.

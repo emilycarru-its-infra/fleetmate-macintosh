@@ -223,9 +223,9 @@ final class AgentTerminalStore: ObservableObject {
             guard let self else { return nil }
             return self.backendID(for: self.defaultLaunch.command)
         }
-        // The Repos rows are the app's own: a sidebar reset keeps them, and a
-        // close the shared list remembers never takes one away again.
-        lanes.isGeneratedRow = { [weak self] lane in self?.rows[lane.id] != nil }
+        // The Repos rows are the app's own: a sidebar reset keeps them. They
+        // stay the person's to close, and a close reaches every Mac.
+        lanes.isAppListedRow = { [weak self] lane in self?.rows[lane.id] != nil }
         lanes.willCloseLane = { [weak self] lane, attached in
             guard let self, let row = self.rows[lane.id] else { return .remove }
             // A running repository row detaches and stays; an idle one goes.

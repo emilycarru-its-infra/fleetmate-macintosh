@@ -6,7 +6,7 @@ import FleetMateCore
 struct StatusCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "status",
-        abstract: "Get fleet status overview from Snipe-IT"
+        abstract: "Get fleet status overview from the inventory (Snipe-IT or Ledgine)"
     )
     
     @Flag(name: .shortAndLong, help: "Include detailed breakdown")
@@ -20,6 +20,25 @@ struct StatusCommand: AsyncParsableCommand {
         
         var status = FleetStatus()
         
+        // Ledgine, when it is the selected inventory: Snipe-IT is not asked.
+        if !config.usesSnipeInventory {
+            if config.isLedgineConfigured {
+                do {
+                    let counts = try await LedgineInventoryService(config: config).statusCounts()
+                    status.ledgine = SnipeITStatus(
+                        totalAssets: counts.total,
+                        deployedAssets: counts.inUse,
+                        readyToDeploy: counts.inStock,
+                        archivedAssets: counts.retired,
+                        locations: counts.locations,
+                        connected: true
+                    )
+                } catch {
+                    status.ledgine = SnipeITStatus(connected: false, error: error.localizedDescription)
+                }
+            }
+        }
+
         // Gather Snipe-IT stats
         let snipeService = SnipeService(config: config)
         
@@ -51,18 +70,17 @@ struct StatusCommand: AsyncParsableCommand {
             let data = try encoder.encode(status)
             print(String(data: data, encoding: .utf8) ?? "{}")
         } else {
-            printStatus(status, verbose: verbose)
+            printStatus(status, verbose: verbose, ledgine: !config.usesSnipeInventory)
         }
     }
     
-    private func printStatus(_ status: FleetStatus, verbose: Bool) {
+    private func printStatus(_ status: FleetStatus, verbose: Bool, ledgine: Bool) {
         print("\n" + "═══════════════════════════════════════════════════════".bold)
         print("                   " + "FleetMate Status".bold.green)
         print("═══════════════════════════════════════════════════════".bold + "\n")
         
-        // Snipe-IT Section
-        print("📦 " + "Snipe-IT".bold.cyan)
-        if let snipe = status.snipeIT {
+        print((ledgine ? "Ledgine" : "Snipe-IT").bold.cyan)
+        if let snipe = ledgine ? status.ledgine : status.snipeIT {
             if snipe.connected {
                 print("   Status:".lightBlue + "        " + "Connected".green)
                 print("   Total Assets:".lightBlue + "  \(snipe.totalAssets)")
@@ -98,6 +116,8 @@ struct StatusCommand: AsyncParsableCommand {
 
 struct FleetStatus: Codable {
     var snipeIT: SnipeITStatus?
+    /// Ledgine's counts, in the same shape, when it is the selected inventory.
+    var ledgine: SnipeITStatus?
     var timestamp: String = ISO8601DateFormatter().string(from: Date())
 }
 

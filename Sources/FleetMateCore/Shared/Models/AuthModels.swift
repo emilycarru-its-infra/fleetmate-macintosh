@@ -36,6 +36,9 @@ public enum AuthSystemId: String, CaseIterable, Codable, Sendable {
     case intune
     case graph
     case snipe
+    /// Ledgine, the inventory that replaces Snipe-IT; listed instead of
+    /// Snipe-IT when `inventory_backend` selects it.
+    case ledgine
     case tdx
     case devops
     case github
@@ -47,6 +50,7 @@ public enum AuthSystemId: String, CaseIterable, Codable, Sendable {
         case .intune:  return "Intune"
         case .graph:   return "Microsoft Graph"
         case .snipe:   return "Snipe-IT"
+        case .ledgine: return "Ledgine"
         case .tdx:     return "TeamDynamix"
         case .devops:  return "DevOps"
         case .github:  return "GitHub"
@@ -60,6 +64,7 @@ public enum AuthSystemId: String, CaseIterable, Codable, Sendable {
         case .intune:  return "laptopcomputer"
         case .graph:   return "network"
         case .snipe:   return "shippingbox"
+        case .ledgine: return "shippingbox"
         case .tdx:     return "ticket"
         case .devops:  return "chevron.left.forwardslash.chevron.right"
         case .github:  return "chevron.left.forwardslash.chevron.right"
@@ -72,7 +77,7 @@ public enum AuthSystemId: String, CaseIterable, Codable, Sendable {
     public var category: AuthCategory {
         switch self {
         case .intune, .graph: return .devices
-        case .snipe:          return .inventory
+        case .snipe, .ledgine: return .inventory
         case .tdx:            return .tickets
         case .devops, .github, .gitea: return .projects
         case .entra:          return .identity

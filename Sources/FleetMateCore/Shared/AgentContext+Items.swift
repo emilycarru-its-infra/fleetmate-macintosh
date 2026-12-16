@@ -192,8 +192,10 @@ public extension AgentContext {
 
     // MARK: Inventory, Tickets, Manage, Reporting
 
-    /// `webBase` is the Snipe-IT address the asset page hangs off.
-    static func asset(_ asset: SnipeAsset, webBase: String?) -> AgentContext {
+    /// `webBase` is the Snipe-IT address the asset page hangs off. With
+    /// Ledgine as the backend there is no page link, and the commands are the
+    /// backend-neutral `fleetmate inventory` lookups.
+    static func asset(_ asset: SnipeAsset, webBase: String?, backend: InventoryBackend = .snipe) -> AgentContext {
         var fields = [Field("Asset ID", String(asset.id))]
         if let tag = asset.assetTag { fields.append(Field("Asset tag", tag)) }
         if let serial = asset.serial { fields.append(Field("Serial", serial)) }
@@ -202,18 +204,22 @@ public extension AgentContext {
         if let assigned = asset.assignedTo?.name { fields.append(Field("Assigned to", assigned)) }
         if let location = asset.location?.name { fields.append(Field("Location", location)) }
         var commands: [Command] = []
-        if let handle = asset.assetTag ?? asset.serial {
+        if backend == .snipe, let handle = asset.assetTag ?? asset.serial {
             commands.append(Command("the asset record", FleetMateCommandLine.make("snipe", "asset", handle)))
+        } else if let tag = asset.assetTag {
+            commands.append(Command("the asset record", FleetMateCommandLine.make("inventory", "assets", "find-tag", "--id", tag)))
+        } else if let serial = asset.serial {
+            commands.append(Command("the asset record", FleetMateCommandLine.make("inventory", "assets", "find-serial", "--id", serial)))
         }
         if let serial = asset.serial {
             commands.append(Command("look it up in every system", FleetMateCommandLine.make("device", serial)))
         }
-        let url = webBase.flatMap { base -> String? in
+        let url = backend != .snipe ? nil : webBase.flatMap { base -> String? in
             let trimmed = base.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
             return trimmed.isEmpty ? nil : "\(trimmed)/hardware/\(asset.id)"
         }
         return AgentContext(kind: .asset, title: asset.displayName ?? asset.assetTag ?? "Asset #\(asset.id)",
-                            source: "Snipe-IT", url: url, fields: fields, commands: commands)
+                            source: backend.displayName, url: url, fields: fields, commands: commands)
     }
 
     /// `url` comes from `FleetMateConfig.tdxTicketWebUrl`.

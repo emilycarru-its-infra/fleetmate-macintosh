@@ -35,10 +35,10 @@ struct WipeCommand: AsyncParsableCommand {
     @Argument(help: "One or more device serial numbers")
     var serials: [String] = []
 
-    @Option(name: [.short, .long], help: "Target every Snipe-IT asset at this location (name or id)")
+    @Option(name: [.short, .long], help: "Target every inventory asset (Snipe-IT or Ledgine) at this location (name or id). On Ledgine: an exact name, full path or id, devices at exactly that location, retired, disposed and lost items left out")
     var location: String?
 
-    @Option(help: "Target every Snipe-IT asset of this model (name or id)")
+    @Option(help: "Target every inventory asset (Snipe-IT or Ledgine) of this model (name or id). On Ledgine: an exact model name or id")
     var model: String?
 
     @Option(help: "Read serials from a file, one per line")
@@ -270,42 +270,31 @@ struct WipeCommand: AsyncParsableCommand {
 
         if location != nil || model != nil {
             let config = try FleetMateConfig.load()
-            let snipe = SnipeService(config: config)
-            guard snipe.isConfigured else {
-                print("Snipe-IT is not configured ".red + "— inventory targeting needs it. Run fleetmate configure.")
+            let inventory = InventoryAssetSources.make(config: config)
+            let name = inventory.backend.displayName
+            guard config.isInventoryConfigured, inventory.isConfigured else {
+                print("\(name) is not configured ".red + "— inventory targeting needs it. Run fleetmate configure.")
                 return targets
             }
-
-            var locationId: Int?
-            if let location {
-                if let id = Int(location) { locationId = id } else {
-                    let matches = try await snipe.getLocations().filter { ($0.name ?? "").localizedCaseInsensitiveContains(location) }
-                    locationId = (matches.first { $0.name?.caseInsensitiveCompare(location) == .orderedSame } ?? matches.first)?.id
-                }
-                guard locationId != nil else {
-                    print("No Snipe-IT location matches '\(location)'".red)
-                    return targets
-                }
+            let lookup = try await inventory.targetSerials(location: location, model: model)
+            if let failure = lookup.failure(backend: inventory.backend) {
+                print(failure.message.red)
+                failure.candidates.forEach { print("    \($0)") }
+                if failure.stopsWipe { throw ExitCode.failure }
+                return targets
             }
-
-            var modelId: Int?
-            if let model {
-                if let id = Int(model) { modelId = id } else {
-                    let matches = try await snipe.getModels().filter { ($0.name ?? "").localizedCaseInsensitiveContains(model) }
-                    modelId = (matches.first { $0.name?.caseInsensitiveCompare(model) == .orderedSame } ?? matches.first)?.id
-                }
-                guard modelId != nil else {
-                    print("No Snipe-IT model matches '\(model)'".red)
-                    return targets
-                }
+            guard case .targets(let found) = lookup else { return targets }
+            if let path = found.locationPath {
+                print("Location: \(path)".bold + " (only devices recorded at exactly this location; "
+                      + "\(found.leftOutChildLocations) in its child locations left out)")
             }
-
-            let assets = try await snipe.getAssets(locationId: locationId, modelId: modelId)
-            let withSerials = assets.filter { !($0.serial ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
-            if withSerials.count < assets.count {
-                print("\(assets.count - withSerials.count) asset(s) skipped — no serial recorded in Snipe-IT".yellow)
+            if found.leftOutRetired > 0 {
+                print("\(found.leftOutRetired) retired, disposed or lost item(s) left out".yellow)
             }
-            withSerials.forEach { add($0.serial) }
+            if found.skippedWithoutSerial > 0 {
+                print("\(found.skippedWithoutSerial) asset(s) skipped — no serial recorded in \(name)".yellow)
+            }
+            found.serials.forEach(add)
         }
 
         return targets

@@ -78,7 +78,7 @@ public enum FleetModule: String, CaseIterable, Codable, Sendable, Identifiable {
         case .projects: config.isDevOpsConfigured
         case .devices, .identity: config.isGraphConfigured
         case .manage: config.isManageConfigured
-        case .inventory: config.isSnipeConfigured
+        case .inventory: config.isInventoryConfigured
         case .tickets: config.isTdxConfigured
         case .teams: config.isTeamsSearchConfigured
         // Windows records come through the Devices connection, Mac records
@@ -111,6 +111,8 @@ public struct ModuleEnablement: Equatable, Sendable {
         "entra": .identity,
         "assets": .inventory,
         "snipe": .inventory,
+        "ledgine": .inventory,
+        "cellarum": .inventory,
         "tdx": .tickets,
         "devops": .projects,
         "repos": .development,

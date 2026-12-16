@@ -1,6 +1,16 @@
 import Foundation
 import Alamofire
 
+/// Why a Snipe-IT call was refused before it was sent.
+public enum SnipeServiceError: LocalizedError, Equatable {
+    /// No Snipe-IT URL: unset, or another inventory backend is selected.
+    case notSelected
+
+    public var errorDescription: String? {
+        "Snipe-IT is not the selected inventory backend, or has no URL configured."
+    }
+}
+
 /// Client for Snipe-IT Asset Management API
 /// https://snipe-it.readme.io/reference/api-overview
 public class SnipeService {
@@ -55,13 +65,25 @@ public class SnipeService {
 
     /// Convenience initializer from config — threads the OIDC audience so every
     /// call site authenticates the same way (Entra bearer by default).
+    ///
+    /// With another inventory backend selected the service has no URL: it is
+    /// not configured, offers no SSO, and every call throws before a request
+    /// is built.
     public convenience init(config: FleetMateConfig) {
         self.init(
-            baseUrl: config.snipeUrl,
+            baseUrl: config.usesSnipeInventory ? config.snipeUrl : nil,
             apiKey: config.snipeApiKey,
             oidcAudience: config.snipeOidcAudience,
             cacheMinutes: config.cacheMinutes
         )
+    }
+
+    /// What `fleetmate snipe` says instead of running when Snipe-IT is not
+    /// the selected inventory backend; nil while it is.
+    public static func notSelectedMessage(_ config: FleetMateConfig) -> String? {
+        guard !config.usesSnipeInventory else { return nil }
+        return "The Snipe-IT backend is not selected: inventory_backend is \(config.selectedInventoryBackend.displayName). "
+            + "Use fleetmate inventory, which follows that setting."
     }
 
     // MARK: - SSO Cookie Management
@@ -147,6 +169,7 @@ public class SnipeService {
     /// otherwise the legacy SSO-cookie / API-key headers. Dormant until
     /// `snipe_oidc_audience` is set.
     private func authHeaders() async throws -> HTTPHeaders {
+        guard !baseUrl.isEmpty else { throw SnipeServiceError.notSelected }
         if let audience = oidcAudience {
             let token = try await AzTokenSource.shared.token(forResource: audience)
             return [

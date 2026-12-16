@@ -36,9 +36,13 @@ class AuthManager: ObservableObject {
             systems[.graph]  = AuthSystemStatus(systemId: .graph,  state: .configured)
         }
 
-        // Assets — Snipe-IT
+        // Assets — Snipe-IT, or Ledgine when it is the selected inventory.
+        // isSnipeConfigured is false while Ledgine is selected.
         if config.isSnipeConfigured {
             systems[.snipe] = AuthSystemStatus(systemId: .snipe, state: .configured)
+        }
+        if !config.usesSnipeInventory && config.isLedgineConfigured {
+            systems[.ledgine] = AuthSystemStatus(systemId: .ledgine, state: .configured)
         }
 
         // Tickets — TDX. TicketsMate always lists it, unconfigured or not, so
@@ -191,6 +195,8 @@ class AuthManager: ObservableObject {
             await probeEntra(graphService: graphService)
         case .snipe:
             await probeSnipe(snipeService: snipeService)
+        case .ledgine:
+            await probeLedgine()
         case .tdx:
             await probeTdx(tdxService: tdxService)
         case .devops:
@@ -288,6 +294,18 @@ class AuthManager: ObservableObject {
         } else {
             // No way in yet; stamp the check so the row asks for sign-in.
             update(.snipe, state: .configured)
+        }
+    }
+
+    /// Ledgine signs in with the operator's own Entra token for the
+    /// configured audience; asking who that is proves the token and the role.
+    private func probeLedgine() async {
+        update(.ledgine, state: .authenticating)
+        do {
+            let who = try await LedgineInventoryService(config: config).signedInPerson()
+            update(.ledgine, state: .valid(user: who ?? "SSO bearer (OIDC)", expiry: nil))
+        } catch {
+            update(.ledgine, state: .failed(message: error.localizedDescription))
         }
     }
 

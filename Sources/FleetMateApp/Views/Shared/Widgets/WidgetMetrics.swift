@@ -252,7 +252,7 @@ final class WidgetMetrics: ObservableObject {
     }
 
     private func loadInventory(_ appState: AppState) async {
-        guard appState.config.isSnipeConfigured else { return }
+        guard appState.config.isInventoryConfigured else { return }
         let assets = appState.cachedAssets
         guard !assets.isEmpty else { return }
 
@@ -278,9 +278,9 @@ final class WidgetMetrics: ObservableObject {
         let catColors: [Color] = [.orange, .blue, .purple, .teal, .green, .pink, .brown, .indigo]
         assetCategoryBars = cats.enumerated().map { i, c in ChartBar(label: c.cat, value: c.count, color: catColors[i % catColors.count]) }
 
-        // The Inventory activity feed reads Snipe's activity log.
+        // The Inventory activity feed reads the selected backend's activity log.
         do {
-            appState.cachedSnipeActivity = try await appState.snipeService.getActivityLog(limit: 50)
+            appState.cachedSnipeActivity = try await appState.inventorySource.fetchActivity(limit: 50)
         } catch {
             dbg.error("Widget snipe activity: \(error)", category: "widgets")
         }

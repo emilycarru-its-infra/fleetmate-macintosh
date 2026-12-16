@@ -181,7 +181,7 @@ private struct GeneralSettingsTab: View {
             selectedTabIndex = SettingsTab.enrollment
         case .devices, .identity, .inventory, .tickets, .projects:
             let system: AuthSystemId = switch module {
-            case .inventory: .snipe
+            case .inventory: appState.config.usesSnipeInventory ? .snipe : .ledgine
             case .tickets: .tdx
             case .projects: .devops
             default: .graph

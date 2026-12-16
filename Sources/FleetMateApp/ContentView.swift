@@ -232,7 +232,7 @@ struct ContentView: View {
                 }
             }
             .onChange(of: appState.config.isGraphConfigured) { _, _ in validateSelectedTab() }
-            .onChange(of: appState.config.isSnipeConfigured) { _, _ in validateSelectedTab() }
+            .onChange(of: appState.config.isInventoryConfigured) { _, _ in validateSelectedTab() }
             .onChange(of: appState.config.isTdxConfigured) { _, _ in validateSelectedTab() }
             .onChange(of: appState.config.isDevOpsConfigured) { _, _ in validateSelectedTab() }
             .onChange(of: appState.config.isManageConfigured) { _, _ in validateSelectedTab() }

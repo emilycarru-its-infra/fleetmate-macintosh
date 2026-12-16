@@ -35,10 +35,10 @@ struct WipeCommand: AsyncParsableCommand {
     @Argument(help: "One or more device serial numbers")
     var serials: [String] = []
 
-    @Option(name: [.short, .long], help: "Target every inventory asset (Snipe-IT or Ledgine) at this location (name or id)")
+    @Option(name: [.short, .long], help: "Target every inventory asset (Snipe-IT or Ledgine) at this location (name or id). On Ledgine: an exact name, full path or id, devices at exactly that location, retired, disposed and lost items left out")
     var location: String?
 
-    @Option(help: "Target every inventory asset (Snipe-IT or Ledgine) of this model (name or id)")
+    @Option(help: "Target every inventory asset (Snipe-IT or Ledgine) of this model (name or id). On Ledgine: an exact model name or id")
     var model: String?
 
     @Option(help: "Read serials from a file, one per line")
@@ -276,19 +276,25 @@ struct WipeCommand: AsyncParsableCommand {
                 print("\(name) is not configured ".red + "— inventory targeting needs it. Run fleetmate configure.")
                 return targets
             }
-            switch try await inventory.targetSerials(location: location, model: model) {
-            case .noLocation(let value):
-                print("No \(name) location matches '\(value)'".red)
+            let lookup = try await inventory.targetSerials(location: location, model: model)
+            if let failure = lookup.failure(backend: inventory.backend) {
+                print(failure.message.red)
+                failure.candidates.forEach { print("    \($0)") }
+                if failure.stopsWipe { throw ExitCode.failure }
                 return targets
-            case .noModel(let value):
-                print("No \(name) model matches '\(value)'".red)
-                return targets
-            case .serials(let serials, let skipped):
-                if skipped > 0 {
-                    print("\(skipped) asset(s) skipped — no serial recorded in \(name)".yellow)
-                }
-                serials.forEach(add)
             }
+            guard case .targets(let found) = lookup else { return targets }
+            if let path = found.locationPath {
+                print("Location: \(path)".bold + " (only devices recorded at exactly this location; "
+                      + "\(found.leftOutChildLocations) in its child locations left out)")
+            }
+            if found.leftOutRetired > 0 {
+                print("\(found.leftOutRetired) retired, disposed or lost item(s) left out".yellow)
+            }
+            if found.skippedWithoutSerial > 0 {
+                print("\(found.skippedWithoutSerial) asset(s) skipped — no serial recorded in \(name)".yellow)
+            }
+            found.serials.forEach(add)
         }
 
         return targets

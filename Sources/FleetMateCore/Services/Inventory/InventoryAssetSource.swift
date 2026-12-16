@@ -21,11 +21,82 @@ public struct InventoryCapabilities: Sendable, Equatable {
         editFields: true, changeStatus: false, reallocate: false, fieldOptions: false, browserSignIn: false)
 }
 
-/// The serials an inventory query (wipe's --location and --model) resolved to.
+/// The devices an inventory query (wipe's --location and --model) selected.
+public struct InventoryTargets: Equatable, Sendable {
+    public var serials: [String]
+    /// Selected assets with no serial recorded, which cannot be targeted.
+    public var skippedWithoutSerial: Int
+    /// Retired, disposed or lost items (or items with no stage), left out.
+    public var leftOutRetired: Int
+    /// Items in child locations of the matched one, left out: Ledgine targets
+    /// only devices recorded at exactly the matched location.
+    public var leftOutChildLocations: Int
+    /// The matched location's full path, when a location was given.
+    public var locationPath: String?
+    /// The matched model's name, when a model was given.
+    public var modelName: String?
+
+    public init(serials: [String], skippedWithoutSerial: Int = 0, leftOutRetired: Int = 0,
+                leftOutChildLocations: Int = 0, locationPath: String? = nil, modelName: String? = nil) {
+        self.serials = serials
+        self.skippedWithoutSerial = skippedWithoutSerial
+        self.leftOutRetired = leftOutRetired
+        self.leftOutChildLocations = leftOutChildLocations
+        self.locationPath = locationPath
+        self.modelName = modelName
+    }
+}
+
+/// What an inventory query resolved to. A location or model selects only on
+/// one exact match; otherwise nothing is selected and up to ten candidates
+/// are returned to show. (Snipe-IT keeps its own matching and returns no
+/// candidates.)
 public enum InventoryTargetLookup: Equatable, Sendable {
-    case serials([String], skippedWithoutSerial: Int)
-    case noLocation(String)
-    case noModel(String)
+    case targets(InventoryTargets)
+    case noLocation(String, candidates: [String])
+    case ambiguousLocation(String, candidates: [String])
+    case noModel(String, candidates: [String])
+    case ambiguousModel(String, candidates: [String])
+
+    /// The most candidates a failed lookup lists.
+    public static let candidateLimit = 10
+
+    /// A lookup that selected nothing: what to print, the candidates to list
+    /// under it, and whether the whole wipe stops.
+    public struct Failure: Equatable, Sendable {
+        public let message: String
+        public let candidates: [String]
+        /// On Ledgine a failed lookup stops the wipe even when serials or a
+        /// file were given too, so no partial selection goes ahead. Snipe-IT
+        /// keeps its long-standing behaviour of carrying on with the rest.
+        public let stopsWipe: Bool
+    }
+
+    /// Nil when the lookup selected devices. Snipe-IT's wording is unchanged.
+    public func failure(backend: InventoryBackend) -> Failure? {
+        let name = backend.displayName
+        let strict = backend != .snipe
+        switch self {
+        case .targets:
+            return nil
+        case .noLocation(let value, let candidates):
+            let message = strict
+                ? "No \(name) location exactly matches '\(value)'; nothing was selected." + (candidates.isEmpty ? "" : " Closest:")
+                : "No \(name) location matches '\(value)'"
+            return Failure(message: message, candidates: candidates, stopsWipe: strict)
+        case .ambiguousLocation(let value, let candidates):
+            return Failure(message: "'\(value)' matches more than one \(name) location; nothing was selected. Give the full path or the id:",
+                           candidates: candidates, stopsWipe: strict)
+        case .noModel(let value, let candidates):
+            let message = strict
+                ? "No \(name) model exactly matches '\(value)'; nothing was selected." + (candidates.isEmpty ? "" : " Closest:")
+                : "No \(name) model matches '\(value)'"
+            return Failure(message: message, candidates: candidates, stopsWipe: strict)
+        case .ambiguousModel(let value, let candidates):
+            return Failure(message: "'\(value)' matches more than one \(name) model; nothing was selected. Give the id:",
+                           candidates: candidates, stopsWipe: strict)
+        }
+    }
 }
 
 /// Asset reads and the few writes the app, the device lookup and the wipe
@@ -99,7 +170,7 @@ extension SnipeService: InventoryAssetSource {
                 let matches = try await getLocations().filter { ($0.name ?? "").localizedCaseInsensitiveContains(location) }
                 locationId = (matches.first { $0.name?.caseInsensitiveCompare(location) == .orderedSame } ?? matches.first)?.id
             }
-            guard locationId != nil else { return .noLocation(location) }
+            guard locationId != nil else { return .noLocation(location, candidates: []) }
         }
         var modelId: Int?
         if let model {
@@ -107,14 +178,14 @@ extension SnipeService: InventoryAssetSource {
                 let matches = try await getModels().filter { ($0.name ?? "").localizedCaseInsensitiveContains(model) }
                 modelId = (matches.first { $0.name?.caseInsensitiveCompare(model) == .orderedSame } ?? matches.first)?.id
             }
-            guard modelId != nil else { return .noModel(model) }
+            guard modelId != nil else { return .noModel(model, candidates: []) }
         }
         let assets = try await getAssets(locationId: locationId, modelId: modelId)
         let serials = assets.compactMap { asset -> String? in
             let serial = (asset.serial ?? "").trimmingCharacters(in: .whitespaces)
             return serial.isEmpty ? nil : asset.serial
         }
-        return .serials(serials, skippedWithoutSerial: assets.count - serials.count)
+        return .targets(InventoryTargets(serials: serials, skippedWithoutSerial: assets.count - serials.count))
     }
 
     public func updateField(assetId: Int, field: String, value: String) async throws -> String? {

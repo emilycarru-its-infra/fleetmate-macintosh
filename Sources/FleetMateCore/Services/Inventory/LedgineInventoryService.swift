@@ -77,27 +77,112 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
         return rows.compactMap(LedgineAssetMapping.activity(from:))
     }
 
+    /// The devices a wipe's --location and --model select, strictly:
+    ///
+    /// - A location or model is a UUID, or exactly one case-insensitive exact
+    ///   match on its name (or, for a location, its full path) among every
+    ///   row Ledgine's search returns. No match or several select nothing and
+    ///   return up to ten candidates; a partial match never selects.
+    /// - Ledgine's location filter includes child locations. Only items
+    ///   recorded at exactly the matched location are kept; the rest are
+    ///   counted as left out.
+    /// - Retired, disposed and lost items, and items with no stage, are left
+    ///   out and counted.
+    /// - Every list is read to the end; an error on any page throws, so a
+    ///   partial selection is never returned.
     public func targetSerials(location: String?, model: String?) async throws -> InventoryTargetLookup {
         var query: [URLQueryItem] = []
+        var locationId: String?
+        var locationPath: String?
+        var modelName: String?
         if let location {
-            guard let id = try await resolve(location, in: "locations", names: ["name", "path"]) else {
-                return .noLocation(location)
+            switch try await match(location, in: "locations", names: ["name", "path"]) {
+            case .one(let row):
+                locationId = LedgineAssetMapping.string(row["id"])
+                locationPath = LedgineAssetMapping.string(row["path"]) ?? LedgineAssetMapping.string(row["name"])
+            case .none(let candidates):
+                return .noLocation(location, candidates: candidates.map(Self.locationLabel))
+            case .several(let candidates):
+                return .ambiguousLocation(location, candidates: candidates.map(Self.locationLabel))
             }
-            query.append(URLQueryItem(name: "location", value: id))
+            guard let locationId else { return .noLocation(location, candidates: []) }
+            query.append(URLQueryItem(name: "location", value: locationId))
         }
         if let model {
-            guard let id = try await resolve(model, in: "models", names: ["name"]) else {
-                return .noModel(model)
+            switch try await match(model, in: "models", names: ["name"]) {
+            case .one(let row):
+                guard let id = LedgineAssetMapping.string(row["id"]) else { return .noModel(model, candidates: []) }
+                modelName = LedgineAssetMapping.string(row["name"])
+                query.append(URLQueryItem(name: "model", value: id))
+            case .none(let candidates):
+                return .noModel(model, candidates: candidates.map(Self.modelLabel))
+            case .several(let candidates):
+                return .ambiguousModel(model, candidates: candidates.map(Self.modelLabel))
             }
-            query.append(URLQueryItem(name: "model", value: id))
         }
+
         let items = try await allPages("items", query: query)
-        var serials: [String] = []
+        var targets = InventoryTargets(serials: [], locationPath: locationPath, modelName: modelName)
         for item in items {
-            guard let serial = LedgineAssetMapping.string(item["serial"]) else { continue }
-            serials.append(serial)
+            if let locationId {
+                let at = LedgineAssetMapping.string((item["location"] as? [String: Any])?["id"])
+                guard at?.lowercased() == locationId.lowercased() else {
+                    targets.leftOutChildLocations += 1
+                    continue
+                }
+            }
+            let stage = LedgineAssetMapping.string((item["status"] as? [String: Any])?["stage"])
+            guard let stage, !Self.endOfLifeStages.contains(stage) else {
+                targets.leftOutRetired += 1
+                continue
+            }
+            guard let serial = LedgineAssetMapping.string(item["serial"]) else {
+                targets.skippedWithoutSerial += 1
+                continue
+            }
+            targets.serials.append(serial)
         }
-        return .serials(serials, skippedWithoutSerial: items.count - serials.count)
+        return .targets(targets)
+    }
+
+    /// Stages whose items are never wipe targets.
+    static let endOfLifeStages: Set<String> = ["retired", "disposed", "lost"]
+
+    private enum Match {
+        case one([String: Any])
+        case none([[String: Any]])
+        case several([[String: Any]])
+    }
+
+    /// A UUID read directly, else the one row whose name (or path) equals the
+    /// value ignoring case, among every page of the collection's search.
+    private func match(_ value: String, in collection: String, names: [String]) async throws -> Match {
+        let wanted = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if UUID(uuidString: wanted) != nil {
+            guard let row = try await object("\(collection)/\(wanted)") else { return .none([]) }
+            return .one(row)
+        }
+        let rows = try await allPages(collection, query: [URLQueryItem(name: "q", value: wanted)])
+        let exact = rows.filter { row in
+            names.contains { (LedgineAssetMapping.string(row[$0]) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(wanted) == .orderedSame }
+        }
+        switch exact.count {
+        case 1: return .one(exact[0])
+        case 0: return .none(Array(rows.prefix(InventoryTargetLookup.candidateLimit)))
+        default: return .several(Array(exact.prefix(InventoryTargetLookup.candidateLimit)))
+        }
+    }
+
+    private static func locationLabel(_ row: [String: Any]) -> String {
+        LedgineAssetMapping.string(row["path"]) ?? LedgineAssetMapping.string(row["name"]) ?? "(unnamed location)"
+    }
+
+    private static func modelLabel(_ row: [String: Any]) -> String {
+        let name = LedgineAssetMapping.string(row["name"]) ?? "(unnamed model)"
+        guard let maker = LedgineAssetMapping.string((row["manufacturer"] as? [String: Any])?["name"]) else { return name }
+        return "\(name) (\(maker))"
     }
 
     // MARK: Writes
@@ -126,21 +211,6 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
             throw InventoryApiError.notConfigured(.cellarum, setupProblem ?? "set cellarum_url and cellarum_oidc_audience.")
         }
         return transport
-    }
-
-    /// A location or model id: the value itself when it is a UUID, else the
-    /// row whose name matches exactly (ignoring case), else the first row the
-    /// search returned.
-    private func resolve(_ value: String, in collection: String, names: [String]) async throws -> String? {
-        if UUID(uuidString: value) != nil { return value }
-        let rows = try await list(collection, query: [
-            URLQueryItem(name: "q", value: value),
-            URLQueryItem(name: "limit", value: String(Self.pageSize)),
-        ])
-        let exact = rows.first { row in
-            names.contains { (LedgineAssetMapping.string(row[$0]) ?? "").caseInsensitiveCompare(value) == .orderedSame }
-        }
-        return LedgineAssetMapping.string((exact ?? rows.first)?["id"])
     }
 
     private func lookup(_ query: [URLQueryItem]) async throws -> SnipeAsset? {
@@ -212,7 +282,11 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
                 URLQueryItem(name: "limit", value: String(Self.pageSize)),
                 URLQueryItem(name: "offset", value: String(offset)),
             ], body: nil, headers: [:])
-            let page = (try JSONSerialization.jsonObject(with: response.data) as? [[String: Any]]) ?? []
+            // A page that is not a list is an error, never an empty page: a
+            // short read must not pass for the end of the list.
+            guard let page = try JSONSerialization.jsonObject(with: response.data) as? [[String: Any]] else {
+                throw InventoryApiError.rejected(body: "\(path) did not return a list")
+            }
             rows += page
             offset += page.count
             if page.count < Self.pageSize { break }

@@ -406,44 +406,220 @@ final class LedgineInventoryTests: XCTestCase {
 
     // MARK: Wipe targeting (lookups only; the wipe itself is never run)
 
-    func testWipeTargetsResolveLocationAndModelByName() async throws {
-        let fake = FakeTransport()
-        fake.answer = { call in
-            switch call.path {
-            case "locations":
-                return Self.json([
-                    ["id": "aaaaaaaa-0000-0000-0000-000000000001", "name": "Room 1010", "path": "Campus / Room 1010"],
-                    ["id": "aaaaaaaa-0000-0000-0000-000000000002", "name": "Room 101", "path": "Campus / Room 101"],
-                ])
-            case "models":
-                return Self.json([["id": "bbbbbbbb-0000-0000-0000-000000000001", "name": "Example Book 14"]])
-            default:
-                return Self.json([Self.item(number: 1), Self.item(number: 2, serial: nil), Self.item(number: 3, serial: "SERIAL-0003")])
-            }
-        }
-        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
-        let result = try await source.targetSerials(location: "room 101", model: "Example Book")
-        XCTAssertEqual(result, .serials(["SERIAL-0001", "SERIAL-0003"], skippedWithoutSerial: 1))
+    private static let roomId = "aaaaaaaa-0000-0000-0000-000000000002"
+    private static let childId = "aaaaaaaa-0000-0000-0000-000000000003"
+    private static let modelId = "bbbbbbbb-0000-0000-0000-000000000001"
 
-        XCTAssertEqual(fake.calls.map(\.path), ["locations", "models", "items"])
-        XCTAssertEqual(fake.calls[0].query["q"], ["room 101"])
-        let items = fake.calls[2]
-        XCTAssertEqual(items.query["location"], ["aaaaaaaa-0000-0000-0000-000000000002"], "The exact name wins over the first hit")
-        XCTAssertEqual(items.query["model"], ["bbbbbbbb-0000-0000-0000-000000000001"])
+    private static func location(_ id: String, _ name: String, _ path: String) -> [String: Any] {
+        ["id": id, "name": name, "path": path]
     }
 
-    func testWipeTargetsTakeAnIdAndReportNoMatch() async throws {
-        let fake = FakeTransport()
-        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
-        let id = "aaaaaaaa-0000-0000-0000-000000000009"
-        _ = try await source.targetSerials(location: id, model: nil)
-        XCTAssertEqual(fake.calls.map(\.path), ["items"], "An id needs no search")
-        XCTAssertEqual(fake.calls.first?.query["location"], [id])
+    private static func target(number: Int, serial: String?, stage: String? = "in_use", at locationId: String = roomId) -> [String: Any] {
+        var row = item(number: number, serial: serial)
+        row["location"] = ["id": locationId, "name": "Room 101", "path": "Campus / Room 101"]
+        var status = row["status"] as! [String: Any]
+        status["stage"] = stage
+        row["status"] = status
+        return row
+    }
 
-        let none = try await source.targetSerials(location: "Nowhere", model: nil)
-        XCTAssertEqual(none, .noLocation("Nowhere"))
-        let noModel = try await source.targetSerials(location: nil, model: "Nothing")
-        XCTAssertEqual(noModel, .noModel("Nothing"))
+    /// Answers locations, models and items from fixed lists, paged by limit and offset.
+    private func wipeFake(locations: [[String: Any]] = [], models: [[String: Any]] = [],
+                          items: [[String: Any]] = [], failOn: ((FakeTransport.Call) -> Bool)? = nil) -> FakeTransport {
+        let fake = FakeTransport()
+        fake.answer = { call in
+            if failOn?(call) == true { return InventoryApi.Response(status: 500, data: Data()) }
+            let rows: [[String: Any]]
+            switch call.path {
+            case "locations": rows = locations
+            case "models": rows = models
+            case "items": rows = items
+            default:
+                if call.path.hasPrefix("locations/") {
+                    let id = String(call.path.dropFirst("locations/".count))
+                    return locations.first { ($0["id"] as? String) == id }.map { Self.json($0) } ?? Self.notFound
+                }
+                return Self.notFound
+            }
+            let limit = Int(call.query["limit"]?.first ?? "") ?? rows.count
+            let offset = Int(call.query["offset"]?.first ?? "") ?? 0
+            let page = Array(rows.dropFirst(offset).prefix(limit))
+            return Self.json(page, total: rows.count)
+        }
+        return fake
+    }
+
+    private func targets(_ lookup: InventoryTargetLookup, file: StaticString = #filePath, line: UInt = #line) -> InventoryTargets? {
+        guard case .targets(let found) = lookup else {
+            XCTFail("Expected targets, got \(lookup)", file: file, line: line)
+            return nil
+        }
+        return found
+    }
+
+    func testWipeTargetsTakeTheOneExactNameAmongPartialMatches() async throws {
+        let fake = wipeFake(
+            locations: [
+                Self.location("aaaaaaaa-0000-0000-0000-000000000001", "Room 1010", "Campus / Room 1010"),
+                Self.location(Self.roomId, "Room 101", "Campus / Room 101"),
+            ],
+            models: [["id": Self.modelId, "name": "Example Book 14", "manufacturer": ["name": "Example Co"]]],
+            items: [Self.target(number: 1, serial: "SERIAL-0001"), Self.target(number: 2, serial: nil),
+                    Self.target(number: 3, serial: "SERIAL-0003")])
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let found = targets(try await source.targetSerials(location: "room 101", model: "example book 14"))
+        XCTAssertEqual(found, InventoryTargets(serials: ["SERIAL-0001", "SERIAL-0003"], skippedWithoutSerial: 1,
+                                               locationPath: "Campus / Room 101", modelName: "Example Book 14"))
+        XCTAssertEqual(fake.calls.map(\.path), ["locations", "models", "items"])
+        XCTAssertEqual(fake.calls[0].query["q"], ["room 101"])
+        XCTAssertEqual(fake.calls[2].query["location"], [Self.roomId])
+        XCTAssertEqual(fake.calls[2].query["model"], [Self.modelId])
+    }
+
+    func testWipeTargetsMatchTheFullPathExactly() async throws {
+        let fake = wipeFake(
+            locations: [
+                Self.location("aaaaaaaa-0000-0000-0000-000000000001", "Room 101", "North campus / Room 101"),
+                Self.location(Self.roomId, "Room 101", "Campus / Room 101"),
+            ],
+            items: [Self.target(number: 1, serial: "SERIAL-0001")])
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let found = targets(try await source.targetSerials(location: "CAMPUS / ROOM 101", model: nil))
+        XCTAssertEqual(found?.locationPath, "Campus / Room 101")
+        XCTAssertEqual(fake.calls.last?.query["location"], [Self.roomId])
+    }
+
+    func testWipeTargetsSelectNothingWhenTwoLocationsMatchExactly() async throws {
+        let fake = wipeFake(locations: [
+            Self.location("aaaaaaaa-0000-0000-0000-000000000001", "Room 101", "North campus / Room 101"),
+            Self.location(Self.roomId, "Room 101", "Campus / Room 101"),
+            Self.location("aaaaaaaa-0000-0000-0000-000000000004", "Room 1010", "Campus / Room 1010"),
+        ])
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let result = try await source.targetSerials(location: "Room 101", model: nil)
+        XCTAssertEqual(result, .ambiguousLocation("Room 101", candidates: ["North campus / Room 101", "Campus / Room 101"]))
+        XCTAssertFalse(fake.calls.contains { $0.path == "items" }, "Nothing is selected on an ambiguous name")
+    }
+
+    func testWipeTargetsNeverFallBackToAPartialMatch() async throws {
+        let rows = (0..<15).map { Self.location(String(format: "aaaaaaaa-0000-0000-0000-%012d", $0 + 100), "Room 10\($0)", "Campus / Room 10\($0)") }
+        let fake = wipeFake(locations: rows)
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let result = try await source.targetSerials(location: "Room 1", model: nil)
+        guard case .noLocation(let value, let candidates) = result else { return XCTFail("Expected no match, got \(result)") }
+        XCTAssertEqual(value, "Room 1")
+        XCTAssertEqual(candidates.count, InventoryTargetLookup.candidateLimit, "Candidates are capped at ten")
+        XCTAssertEqual(candidates.first, "Campus / Room 100", "Candidates show the full path")
+        XCTAssertFalse(fake.calls.contains { $0.path == "items" })
+    }
+
+    func testWipeTargetsFindAnExactMatchOnALaterSearchPage() async throws {
+        var rows = (0..<500).map { Self.location(String(format: "aaaaaaaa-0000-0000-0000-%012d", $0 + 1000), "Lab \($0)", "Campus / Lab \($0)") }
+        rows.append(Self.location(Self.roomId, "Lab", "Campus / Lab"))
+        let fake = wipeFake(locations: rows, items: [Self.target(number: 1, serial: "SERIAL-0001")])
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let found = targets(try await source.targetSerials(location: "Lab", model: nil))
+        XCTAssertEqual(found?.serials, ["SERIAL-0001"])
+        XCTAssertEqual(fake.calls.filter { $0.path == "locations" }.map { $0.query["offset"] ?? [] }, [["0"], ["500"]])
+        XCTAssertEqual(fake.calls.last?.query["location"], [Self.roomId])
+    }
+
+    func testWipeTargetsMatchModelsByNameNotManufacturer() async throws {
+        let fake = wipeFake(models: [
+            ["id": "bbbbbbbb-0000-0000-0000-000000000009", "name": "Example Desk 1", "manufacturer": ["name": "Example Book"]],
+        ])
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let result = try await source.targetSerials(location: nil, model: "Example Book")
+        XCTAssertEqual(result, .noModel("Example Book", candidates: ["Example Desk 1 (Example Book)"]))
+        XCTAssertFalse(fake.calls.contains { $0.path == "items" }, "A manufacturer-only match selects nothing")
+
+        let two = wipeFake(models: [
+            ["id": "bbbbbbbb-0000-0000-0000-000000000001", "name": "Example Book", "manufacturer": ["name": "Example Co"]],
+            ["id": "bbbbbbbb-0000-0000-0000-000000000002", "name": "example book", "manufacturer": ["name": "Other Co"]],
+        ])
+        let ambiguous = try await LedgineInventoryService(config: ledgineConfig(), transport: two)
+            .targetSerials(location: nil, model: "Example Book")
+        XCTAssertEqual(ambiguous, .ambiguousModel("Example Book", candidates: ["Example Book (Example Co)", "example book (Other Co)"]))
+    }
+
+    func testWipeTargetsKeepOnlyTheExactLocationNotItsChildren() async throws {
+        let fake = wipeFake(
+            locations: [Self.location(Self.roomId, "Building A", "Campus / Building A")],
+            items: [Self.target(number: 1, serial: "SERIAL-0001"),
+                    Self.target(number: 2, serial: "SERIAL-0002", at: Self.childId),
+                    Self.target(number: 3, serial: "SERIAL-0003", at: Self.childId)])
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let found = targets(try await source.targetSerials(location: "Campus / Building A", model: nil))
+        XCTAssertEqual(found?.serials, ["SERIAL-0001"])
+        XCTAssertEqual(found?.leftOutChildLocations, 2)
+        XCTAssertEqual(found?.locationPath, "Campus / Building A")
+    }
+
+    func testWipeTargetsLeaveOutRetiredDisposedAndLostItems() async throws {
+        let fake = wipeFake(models: [["id": Self.modelId, "name": "Example Book 14"]], items: [
+            Self.target(number: 1, serial: "SERIAL-0001"),
+            Self.target(number: 2, serial: "SERIAL-0002", stage: "retired"),
+            Self.target(number: 3, serial: "SERIAL-0003", stage: "disposed"),
+            Self.target(number: 4, serial: "SERIAL-0004", stage: "lost"),
+            Self.target(number: 5, serial: "SERIAL-0005", stage: nil),
+            Self.target(number: 6, serial: "SERIAL-0006", stage: "in_stock"),
+        ])
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let found = targets(try await source.targetSerials(location: nil, model: "Example Book 14"))
+        XCTAssertEqual(found?.serials, ["SERIAL-0001", "SERIAL-0006"])
+        XCTAssertEqual(found?.leftOutRetired, 4)
+        XCTAssertEqual(found?.leftOutChildLocations, 0, "Without a location nothing is left out for place")
+    }
+
+    func testWipeTargetsReturnNothingWhenAnItemsPageFails() async throws {
+        let rows = (0..<700).map { Self.target(number: $0, serial: "SERIAL-\($0)") }
+        let fake = wipeFake(locations: [Self.location(Self.roomId, "Room 101", "Campus / Room 101")], items: rows,
+                            failOn: { $0.path == "items" && $0.query["offset"] == ["500"] })
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        do {
+            let result = try await source.targetSerials(location: "Room 101", model: nil)
+            XCTFail("A failed page must not return targets, got \(result)")
+        } catch {}
+        XCTAssertEqual(fake.calls.filter { $0.path == "items" }.count, 2)
+    }
+
+    func testWipeTargetsReturnNothingWhenASearchPageFails() async throws {
+        let rows = (0..<600).map { Self.location(String(format: "aaaaaaaa-0000-0000-0000-%012d", $0 + 1000), "Lab \($0)", "Campus / Lab \($0)") }
+        let fake = wipeFake(locations: rows, items: [Self.target(number: 1, serial: "SERIAL-0001")],
+                            failOn: { $0.path == "locations" && $0.query["offset"] == ["500"] })
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        do {
+            _ = try await source.targetSerials(location: "Lab 1", model: nil)
+            XCTFail("A failed search page must not select anything")
+        } catch {}
+        XCTAssertFalse(fake.calls.contains { $0.path == "items" })
+    }
+
+    func testWipeTargetsReadAUuidDirectly() async throws {
+        let fake = wipeFake(locations: [Self.location(Self.roomId, "Room 101", "Campus / Room 101")],
+                            items: [Self.target(number: 1, serial: "SERIAL-0001")])
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let found = targets(try await source.targetSerials(location: Self.roomId, model: nil))
+        XCTAssertEqual(fake.calls.map(\.path), ["locations/\(Self.roomId)", "items"], "An id needs no search")
+        XCTAssertEqual(found?.locationPath, "Campus / Room 101")
+
+        let unknown = try await source.targetSerials(location: "aaaaaaaa-0000-0000-0000-000000000099", model: nil)
+        XCTAssertEqual(unknown, .noLocation("aaaaaaaa-0000-0000-0000-000000000099", candidates: []))
+    }
+
+    func testAFailedLedgineLookupStopsTheWipeButSnipeCarriesOn() {
+        let none = InventoryTargetLookup.noLocation("Nowhere", candidates: ["Campus / Nowhere else"])
+        let ledgine = none.failure(backend: .cellarum)
+        XCTAssertEqual(ledgine?.stopsWipe, true, "Ledgine stops even when serials or a file were given too")
+        XCTAssertEqual(ledgine?.candidates, ["Campus / Nowhere else"])
+        XCTAssertTrue(ledgine?.message.contains("exactly matches 'Nowhere'") == true)
+        for lookup in [InventoryTargetLookup.ambiguousLocation("x", candidates: []), .noModel("x", candidates: []),
+                       .ambiguousModel("x", candidates: [])] {
+            XCTAssertEqual(lookup.failure(backend: .cellarum)?.stopsWipe, true)
+        }
+        let snipe = InventoryTargetLookup.noLocation("Nowhere", candidates: []).failure(backend: .snipe)
+        XCTAssertEqual(snipe, .init(message: "No Snipe-IT location matches 'Nowhere'", candidates: [], stopsWipe: false))
+        XCTAssertNil(InventoryTargetLookup.targets(InventoryTargets(serials: [])).failure(backend: .cellarum))
     }
 
     // MARK: Status and sign-in

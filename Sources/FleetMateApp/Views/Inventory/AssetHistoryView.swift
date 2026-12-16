@@ -3,11 +3,11 @@ import FleetMateCore
 import AgentsMate
 
 /// Everything that ever happened to one asset, newest first — the same log
-/// Snipe-IT's History tab shows: who, what, to whom, and each field's old and
-/// new value.
+/// Snipe-IT's History tab shows, or Ledgine's events for the item: who, what,
+/// to whom, and each field's old and new value.
 struct AssetHistoryView: View {
     let assetId: Int
-    let snipeService: SnipeService
+    let inventory: InventoryAssetSource
 
     @State private var entries: [SnipeHistoryEntry] = []
     @State private var isLoading = false
@@ -73,7 +73,7 @@ struct AssetHistoryView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let rows = try await snipeService.getAssetHistory(assetId: assetId)
+            let rows = try await inventory.fetchHistory(assetId: assetId)
             entries = rows
             loadError = nil
         } catch {

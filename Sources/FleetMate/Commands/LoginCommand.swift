@@ -93,9 +93,23 @@ struct LoginCommand: AsyncParsableCommand {
             report.set(.devops, ok ? .ok : .failed, ok ? devopsOrganization : "silent sign-in or API verification failed")
         }
 
+        // Ledgine, when it is the selected inventory — the operator's own Entra
+        // token for cellarum_oidc_audience. Snipe-IT is then not checked.
+        if !config.usesSnipeInventory && config.isLedgineConfigured {
+            let oidc = (config.cellarumOidcAudience ?? "").isEmpty == false
+            do {
+                let who = try await LedgineInventoryService(config: config).signedInPerson()
+                report.set(.ledgine, .ok, oidc ? "SSO identity valid · \(who ?? "signed in")" : (who ?? "signed in"))
+            } catch {
+                let r = LoginCommand.classify(error, service: "Ledgine", oidc: oidc)
+                report.set(.ledgine, r.0, r.1)
+            }
+        }
+
         // Snipe-IT — Entra bearer (SSO) when snipe_oidc_audience is set (dormant
-        // until Snipe's OIDC guard ships), else the shared API key.
-        let snipe = SnipeService(baseUrl: config.snipeUrl, apiKey: config.snipeApiKey, oidcAudience: config.snipeOidcAudience)
+        // until Snipe's OIDC guard ships), else the shared API key. Only while
+        // Snipe-IT is the selected inventory.
+        let snipe = SnipeService(config: config)
         if snipe.isConfigured {
             do {
                 let n = try await snipe.getLocations().count
@@ -206,13 +220,14 @@ struct LoginCommand: AsyncParsableCommand {
 // MARK: - Report model
 
 enum LoginSystem: String, CaseIterable {
-    case azure, graph, devops, snipe, reportmate, tdx
+    case azure, graph, devops, snipe, ledgine, reportmate, tdx
     var label: String {
         switch self {
         case .azure: return "Azure sign-in"
         case .graph: return "Graph (Intune/Entra)"
         case .devops: return "Azure DevOps"
         case .snipe: return "Snipe-IT"
+        case .ledgine: return "Ledgine"
         case .reportmate: return "ReportMate"
         case .tdx: return "TeamDynamix"
         }

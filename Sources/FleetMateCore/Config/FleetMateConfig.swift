@@ -898,8 +898,33 @@ public struct FleetMateConfig: Codable {
 
 
 
-    /// Check if Snipe-IT is configured (OIDC bearer, API key, or SSO mode)
+    /// The inventory system the app, the CLI and agents use. Snipe-IT when
+    /// `inventory_backend` is unset; an unreadable value also keeps Snipe-IT,
+    /// as before the setting existed (`fleetmate inventory` reports it).
+    public var selectedInventoryBackend: InventoryBackend {
+        InventoryBackend.parse(inventoryBackend) ?? .snipe
+    }
+
+    /// True while Snipe-IT is the selected inventory backend.
+    public var usesSnipeInventory: Bool { selectedInventoryBackend == .snipe }
+
+    /// Ledgine is reachable: a URL and the operator's Entra audience (or a
+    /// scoped key). The audience reuses the operator's own sign-in.
+    public var isLedgineConfigured: Bool {
+        guard (cellarumUrl ?? "").trimmingCharacters(in: .whitespaces).isEmpty == false else { return false }
+        return (cellarumOidcAudience ?? "").isEmpty == false || (cellarumApiKey ?? "").isEmpty == false
+    }
+
+    /// The selected inventory backend is configured.
+    public var isInventoryConfigured: Bool {
+        usesSnipeInventory ? isSnipeConfigured : isLedgineConfigured
+    }
+
+    /// Check if Snipe-IT is configured (OIDC bearer, API key, or SSO mode).
+    /// False whenever another inventory backend is selected, so nothing that
+    /// checks it reaches Snipe-IT or asks for its key.
     public var isSnipeConfigured: Bool {
+        guard usesSnipeInventory else { return false }
         guard snipeUrl != nil else { return false }
         if snipeAuthMethod == .browserSSO || snipeSsoEnabled { return true }
         if (snipeOidcAudience ?? "").isEmpty == false { return true }

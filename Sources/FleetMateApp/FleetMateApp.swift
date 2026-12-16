@@ -427,6 +427,13 @@ class AppState: ObservableObject {
     lazy var devOpsSsoService: DevOpsSsoService = DevOpsSsoService(tenantId: config.devopsTenantId ?? config.graphTenantId)
     lazy var tdxService: TdxService = makeTdxService(config: config)
     lazy var snipeService: SnipeService = SnipeService(config: config)
+    /// The selected inventory backend's assets: `snipeService` itself while
+    /// Snipe-IT is selected, Ledgine's client while Ledgine is. Every asset
+    /// read in the app goes through this, so Ledgine never reaches Snipe-IT.
+    lazy var inventorySource: InventoryAssetSource = InventoryAssetSources.make(config: config, snipe: snipeService)
+    /// Where asset pages hang off for links: Snipe-IT's address while it is
+    /// selected, nothing for Ledgine (its web address is not configured).
+    var inventoryWebBase: String? { config.usesSnipeInventory ? config.snipeUrl : nil }
     lazy var reportMateService: ReportMateService = ReportMateService(config: config)
     /// The Reporting tab's dashboard, kept across tab switches.
     lazy var reporting = ReportingHost(config: config)
@@ -481,7 +488,7 @@ class AppState: ObservableObject {
 
         // Check if secrets are configured based on loaded config
         secretsConfigured = config.isGraphConfigured || 
-                           config.isSnipeConfigured || 
+                           config.isInventoryConfigured || 
                            config.isTdxConfigured
         if !secretsConfigured {
             showOnboardingWizard = true
@@ -517,7 +524,7 @@ class AppState: ObservableObject {
             
             // Check if secrets are configured
             secretsConfigured = config.isGraphConfigured ||
-                               config.isSnipeConfigured ||
+                               config.isInventoryConfigured ||
                                config.isTdxConfigured ||
                                config.isDevOpsConfigured
             
@@ -532,6 +539,7 @@ class AppState: ObservableObject {
             tdxSsoAuthenticated = false
             tdxService = makeTdxService(config: config)
             snipeService = SnipeService(config: config)
+            inventorySource = InventoryAssetSources.make(config: config, snipe: snipeService)
             reportMateService = ReportMateService(config: config)
             appleOrg.configure(sources: enrollmentSources(config))
             manageState.reconfigure(
@@ -930,7 +938,7 @@ class AppState: ObservableObject {
         // racing to create one.
         await warmElevationSessions()
         dbg.info("  Graph configured:  \(config.isGraphConfigured), cache valid: \(isDevicesCacheValid)", category: "preload")
-        dbg.info("  Snipe configured:  \(config.isSnipeConfigured), cache valid: \(isAssetsCacheValid)", category: "preload")
+        dbg.info("  Inventory (\(config.selectedInventoryBackend.displayName)) configured: \(config.isInventoryConfigured), cache valid: \(isAssetsCacheValid)", category: "preload")
         dbg.info("  TDX configured:    \(config.isTdxConfigured), cache valid: \(isTicketsCacheValid)", category: "preload")
         dbg.info("  Systems Graph:     \(config.isSystemsGraphConfigured), cache valid: \(isGroupsCacheValid)", category: "preload")
         dbg.info("  DevOps configured: \(config.isDevOpsConfigured), cache valid: \(isWorkItemsCacheValid)", category: "preload")
@@ -945,11 +953,11 @@ class AppState: ObservableObject {
             }
             
             // Preload assets
-            if config.isSnipeConfigured && !isAssetsCacheValid {
+            if config.isInventoryConfigured && !isAssetsCacheValid {
                 group.addTask { @MainActor in
                     dbg.info("Preloading assets...", category: "preload")
                     do {
-                        let assets = try await self.snipeService.getAllAssets()
+                        let assets = try await self.inventorySource.fetchAllAssets()
                         self.updateAssetsCache(assets)
                         dbg.info("Assets preloaded: \(assets.count) assets", category: "preload")
                     } catch {
@@ -1669,7 +1677,7 @@ class AppState: ObservableObject {
 
     /// Phase 1: Attempt silent SSO via URLSession (cached cookies).
     func attemptSilentSnipeSso() {
-        guard let url = config.snipeUrl, !url.isEmpty else { return }
+        guard config.usesSnipeInventory, let url = config.snipeUrl, !url.isEmpty else { return }
         dbg.info("[Snipe SSO Phase 1] Starting silent cookie check", category: "snipe-sso")
 
         let service = SnipeSsoService(snipeUrl: url)
@@ -1692,7 +1700,7 @@ class AppState: ObservableObject {
 
     /// Phase 1.5: Attempt SSO using a hidden WKWebView.
     func attemptHeadlessSnipeSso() {
-        guard let url = config.snipeUrl, !url.isEmpty else { return }
+        guard config.usesSnipeInventory, let url = config.snipeUrl, !url.isEmpty else { return }
         dbg.info("[Snipe SSO Phase 1.5] Starting headless WKWebView SSO", category: "snipe-sso")
 
         let service = SnipeSsoService(snipeUrl: url)

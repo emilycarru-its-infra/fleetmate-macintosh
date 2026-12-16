@@ -35,10 +35,10 @@ struct WipeCommand: AsyncParsableCommand {
     @Argument(help: "One or more device serial numbers")
     var serials: [String] = []
 
-    @Option(name: [.short, .long], help: "Target every Snipe-IT asset at this location (name or id)")
+    @Option(name: [.short, .long], help: "Target every inventory asset (Snipe-IT or Ledgine) at this location (name or id)")
     var location: String?
 
-    @Option(help: "Target every Snipe-IT asset of this model (name or id)")
+    @Option(help: "Target every inventory asset (Snipe-IT or Ledgine) of this model (name or id)")
     var model: String?
 
     @Option(help: "Read serials from a file, one per line")
@@ -270,42 +270,25 @@ struct WipeCommand: AsyncParsableCommand {
 
         if location != nil || model != nil {
             let config = try FleetMateConfig.load()
-            let snipe = SnipeService(config: config)
-            guard snipe.isConfigured else {
-                print("Snipe-IT is not configured ".red + "— inventory targeting needs it. Run fleetmate configure.")
+            let inventory = InventoryAssetSources.make(config: config)
+            let name = inventory.backend.displayName
+            guard config.isInventoryConfigured, inventory.isConfigured else {
+                print("\(name) is not configured ".red + "— inventory targeting needs it. Run fleetmate configure.")
                 return targets
             }
-
-            var locationId: Int?
-            if let location {
-                if let id = Int(location) { locationId = id } else {
-                    let matches = try await snipe.getLocations().filter { ($0.name ?? "").localizedCaseInsensitiveContains(location) }
-                    locationId = (matches.first { $0.name?.caseInsensitiveCompare(location) == .orderedSame } ?? matches.first)?.id
+            switch try await inventory.targetSerials(location: location, model: model) {
+            case .noLocation(let value):
+                print("No \(name) location matches '\(value)'".red)
+                return targets
+            case .noModel(let value):
+                print("No \(name) model matches '\(value)'".red)
+                return targets
+            case .serials(let serials, let skipped):
+                if skipped > 0 {
+                    print("\(skipped) asset(s) skipped — no serial recorded in \(name)".yellow)
                 }
-                guard locationId != nil else {
-                    print("No Snipe-IT location matches '\(location)'".red)
-                    return targets
-                }
+                serials.forEach(add)
             }
-
-            var modelId: Int?
-            if let model {
-                if let id = Int(model) { modelId = id } else {
-                    let matches = try await snipe.getModels().filter { ($0.name ?? "").localizedCaseInsensitiveContains(model) }
-                    modelId = (matches.first { $0.name?.caseInsensitiveCompare(model) == .orderedSame } ?? matches.first)?.id
-                }
-                guard modelId != nil else {
-                    print("No Snipe-IT model matches '\(model)'".red)
-                    return targets
-                }
-            }
-
-            let assets = try await snipe.getAssets(locationId: locationId, modelId: modelId)
-            let withSerials = assets.filter { !($0.serial ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
-            if withSerials.count < assets.count {
-                print("\(assets.count - withSerials.count) asset(s) skipped — no serial recorded in Snipe-IT".yellow)
-            }
-            withSerials.forEach { add($0.serial) }
         }
 
         return targets

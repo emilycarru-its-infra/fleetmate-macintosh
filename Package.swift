@@ -29,10 +29,10 @@ let package = Package(
         // The agent terminal: lane sidebar, terminals, status feed and dock.
         // Pinned to a commit on AgentsMate's main. A pin pull
         // request moves it and DevMate's together.
-        .package(url: "https://github.com/focusedsystems/agentsmate.git", revision: "81800c0db5efb866bcb3fc2c6a5f33cd727b3ad1"),
+        .package(url: "https://github.com/focusedsystems/agentsmate.git", revision: "d74c49923142bc26893530a362288af043ef6a3b"),
         // The run view: stages, jobs and steps with the selected step's log,
         // and the approval card. Pinned to a commit on DevMate's main.
-        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "c34af83b47ac57e9236fd4cf61ca327d8b3f30f8"),
+        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "76be583f8c65ecf760de3708c8be24cc4dd080c3"),
         // The Reporting tab is the ReportMate app's own dashboard. Pinned to a
         // commit on ReportMate's main; reportmate-sync.yml moves this revision
         // whenever ReportMate's main moves and FleetMate still builds and tests.
@@ -69,6 +69,7 @@ let package = Package(
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "AgentsMate", package: "agentsmate"),
+                .product(name: "AgentsMateChanges", package: "agentsmate"),
                 .product(name: "AgentsMateStatus", package: "agentsmate"),
                 .product(name: "DevMateCore", package: "devmate"),
                 .product(name: "DevMateAzure", package: "devmate"),

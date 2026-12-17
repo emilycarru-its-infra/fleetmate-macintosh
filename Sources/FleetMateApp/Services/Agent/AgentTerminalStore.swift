@@ -630,7 +630,8 @@ final class AgentTerminalStore: ObservableObject {
             }
         }
         if first == nil && show == nil { return }
-        if let first { lanes.open(first, focus: true, origin: origin) }
+        // The person opening a workspace from the menu starts its first session; one opened at launch is only shown.
+        if let first { lanes.open(first, focus: true, origin: origin, intent: origin == .person ? .resume : .select) }
         if show ?? workspace.show ?? true {
             lanes.showDock()
             isMaximized = workspace.fullWindow ?? false

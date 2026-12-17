@@ -77,7 +77,7 @@ extension AppState {
             } == true
         }?.id ?? terminals.open(AgentLaunch(command: agentDefaultLaunch.command, directory: folder), focus: true, show: true, origin: .person)
         store.showDock()
-        store.open(id, focus: true, origin: .person)
+        store.open(id, focus: true, origin: .person, intent: .resume)   // sending the report continues the session
         Task { @MainActor [weak self] in
             for _ in 0..<60 {
                 if let session = store.sessions[id], session.programIsForeground, session.view.acceptsBracketedPaste {

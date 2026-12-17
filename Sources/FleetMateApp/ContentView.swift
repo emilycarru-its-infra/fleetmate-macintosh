@@ -1,6 +1,7 @@
 import SwiftUI
 import FleetMateCore
 import AgentsMate
+import AgentsMateChanges
 
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
@@ -12,6 +13,13 @@ struct ContentView: View {
     @State private var lastSsoAttempt: [AuthSystemId: Date] = [:]
     private static let ssoRetryInterval: TimeInterval = 60
     @State private var windowWidth: CGFloat = 1000
+    /// Whether this window shows the Changes column in Agents mode.
+    @SceneStorage(AgentChangesToggle.shownKey) private var changesShown = false
+    /// The width of the dock's session list, which Agents mode's minimum allows for.
+    @AppStorage private var laneListWidth: Double
+    /// The narrowest every tab is drawn whole with nothing selected. Manage
+    /// sets it: its list (220) and command pane (760). TicketsMate has one tab.
+    static let minimumWidth: CGFloat = 984
     /// Below this width the visible module folds its toolbar (segments into a
     /// menu, titled buttons to icons) so the module tab bar keeps its room.
     static let compactModuleToolbarBelow: CGFloat = 1900
@@ -22,6 +30,8 @@ struct ContentView: View {
 
     init(terminals: AgentTerminalStore) {
         self.terminals = terminals
+        _laneListWidth = AppStorage(wrappedValue: Double(AgentLaneStore.sidebarBaseMinimumWidth),
+                                    terminals.lanes.keys.dockListWidth)
     }
 
     private var availableTabs: [AppTab] {
@@ -41,8 +51,18 @@ struct ContentView: View {
                 TdxSignInBanner()
             }
             if !(terminals.isMaximized && terminals.isVisible && !terminals.lanes.lanes.isEmpty) {
-                tabContent
-                    .frame(maxHeight: .infinity)
+                if AppEdition.current.isTicketsOnly {
+                    tabContent
+                        .frame(maxHeight: .infinity)
+                } else {
+                    // One live chat beside whichever tab is open (⌃⌘J). It
+                    // hides while the dock is open, so a chat is never in both.
+                    tabContent
+                        .frame(maxHeight: .infinity)
+                        .agentChatBesideTabs(terminals.lanes) {
+                            terminals.expand(defaultLaunch: appState.agentDefaultLaunch)
+                        }
+                }
             }
             if !AppEdition.current.isTicketsOnly {
                 AgentTerminalDock(store: terminals,
@@ -59,7 +79,18 @@ struct ContentView: View {
             // the tab, the Agent dock included.
             .modifier(FleetDevMateLightboxes(devMate: AppEdition.current.isTicketsOnly ? nil : appState.devMate))
             .environment(\.lightbox, LightboxAction { [weak appState] link in appState?.openLightbox(link) })
-            .frame(minWidth: 500, minHeight: 400)
+            // In Agents mode, the lane in front's branch changes beside its
+            // terminal, here or on the Mac it runs on (⌥⌘I). TicketsMate has no lanes.
+            .agentChangesInspector(store: terminals.lanes, isPresented: $changesShown,
+                                   isAvailable: !AppEdition.current.isTicketsOnly && inAgentsMode,
+                                   windowWidth: windowWidth)
+            // The window grows rather than clipping when the chat or Changes column opens.
+            .agentWindowMinimumWidth(terminals.lanes,
+                                     base: AppEdition.current.isTicketsOnly ? 500 : Self.minimumWidth,
+                                     showsTabs: !inAgentsMode,
+                                     sidebar: max(CGFloat(laneListWidth), terminals.lanes.sidebarMinimumWidth),
+                                     agentsColumn: changesShown && !AppEdition.current.isTicketsOnly ? AgentChangesWidth.minimum : nil)
+            .frame(minHeight: 400)
             .environment(\.remoteImageAccess, RemoteImageAccess(
                 tdxBase: URL(string: appState.tdxService.baseUrl),
                 load: { [weak appState] url in try? await appState?.tdxService.fetchBodyImage(url) }))
@@ -89,6 +120,8 @@ struct ContentView: View {
                     },
                     selection: $appState.selectedTab,
                     windowWidth: windowWidth,
+                    changes: AppEdition.current.isTicketsOnly ? nil
+                        : AgentsToolbarChanges(isOn: $changesShown, isAvailable: inAgentsMode),
                     onSelect: { terminals.hide() }
                 ) {
                 // The authentication shield belongs to the window, not to the

@@ -111,6 +111,13 @@ public struct TdxTicket: Codable, Identifiable, Sendable, Equatable, Hashable {
         return formatter
     }()
 
+    /// Whether this person is the ticket's responsible one: by UID when both
+    /// carry one, otherwise by name.
+    public func isAssigned(to person: TdxPerson) -> Bool {
+        if let uid = person.uid, let responsible = responsibleUid { return uid == responsible }
+        return person.fullName != nil && responsibleFullName == person.fullName
+    }
+
     /// The parent ticket's ID, or nil when the ticket has no parent.
     ///
     /// TDX reports "no parent" as `0`, not as a missing/null field, so a plain

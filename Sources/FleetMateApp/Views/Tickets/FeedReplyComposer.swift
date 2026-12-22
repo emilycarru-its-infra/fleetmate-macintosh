@@ -23,6 +23,9 @@ struct FeedReplyComposer: View {
     let parentAuthor: String?
     let parentIsPrivate: Bool
     @Binding var draft: FeedReplyDraft
+    /// Publishes typing the editor still holds; the host flushes it before
+    /// reading the draft to post or save.
+    var commit: ComposerCommit? = nil
     @Binding var focusRequested: Bool
     let isPosting: Bool
     let uploadProgress: (done: Int, total: Int)?
@@ -49,7 +52,8 @@ struct FeedReplyComposer: View {
                 height: 76,
                 isDropTargeted: isDropTargeted,
                 onAttach: addAttachments,
-                onDropTargeted: { isDropTargeted = $0 }
+                onDropTargeted: { isDropTargeted = $0 },
+                commit: commit
             )
 
             if !draft.attachments.isEmpty {

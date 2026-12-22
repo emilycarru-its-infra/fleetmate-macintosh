@@ -105,6 +105,12 @@ private func focus(_ textView: NSTextView, request: Binding<Bool>?) {
     }
 }
 
+/// Whether `string` holds anything but whitespace, without copying it. Cheap
+/// enough to run on every keystroke.
+func hasVisibleText(_ string: NSString) -> Bool {
+    string.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted).location != NSNotFound
+}
+
 // MARK: - Rich text editor
 
 struct RichTextEditor: NSViewRepresentable {
@@ -113,12 +119,27 @@ struct RichTextEditor: NSViewRepresentable {
     let baseSize: CGFloat
     let handle: RichEditorHandle
     let hooks: EditorHooks
+    /// When set, a keystroke hands over a way to read the body instead of the
+    /// body itself, so the host decides when the conversion is worth doing.
+    /// The flag says whether the text holds anything but whitespace.
+    var onDeferredChange: ((_ body: @escaping () -> TdxRichBody, _ hasVisibleText: Bool) -> Void)? = nil
     let onChange: (TdxRichBody) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    /// TextKit 1, not 2. TextKit 2 adds a subview for each line it lays out,
+    /// on every keystroke, and inside SwiftUI each added subview makes the
+    /// hosting view update its whole graph: with a long ticket open that cost
+    /// more than everything else a keystroke does. TextKit 1 draws the text
+    /// in the text view itself.
+    static func makeTextView() -> TdxRichTextView {
+        let textView = TdxRichTextView(usingTextLayoutManager: false)
+        textView.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+        return textView
+    }
+
     func makeNSView(context: Context) -> NSScrollView {
-        let textView = TdxRichTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let textView = Self.makeTextView()
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
@@ -212,7 +233,11 @@ struct RichTextEditor: NSViewRepresentable {
             if changed, selection.length == 0 {
                 textView.setSelectedRange(NSRange(location: location(for: position, in: storage.string as NSString), length: 0))
             }
-            parent.onChange(TdxAttributedCodec.body(from: storage))
+            if let deferred = parent.onDeferredChange {
+                deferred({ TdxAttributedCodec.body(from: storage) }, hasVisibleText(storage.string as NSString))
+            } else {
+                parent.onChange(TdxAttributedCodec.body(from: storage))
+            }
         }
 
         /// A caret kept by its paragraph and its distance from the paragraph's end,
@@ -263,12 +288,21 @@ struct MarkdownEditor: NSViewRepresentable {
     let generation: Int
     let baseSize: CGFloat
     let hooks: EditorHooks
+    /// As `RichTextEditor.onDeferredChange`: the text is read when the host asks.
+    var onDeferredChange: ((_ text: @escaping () -> String, _ hasVisibleText: Bool) -> Void)? = nil
     let onChange: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    /// TextKit 1, for the reason given at `RichTextEditor.makeTextView()`.
+    static func makeTextView() -> AttachingTextView {
+        let textView = AttachingTextView(usingTextLayoutManager: false)
+        textView.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+        return textView
+    }
+
     func makeNSView(context: Context) -> NSScrollView {
-        let textView = AttachingTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let textView = Self.makeTextView()
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
@@ -349,7 +383,11 @@ struct MarkdownEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard !loading, let textView = notification.object as? NSTextView else { return }
-            parent?.onChange(textView.string)
+            if let deferred = parent?.onDeferredChange {
+                deferred({ textView.string }, hasVisibleText(textView.string as NSString))
+            } else {
+                parent?.onChange(textView.string)
+            }
         }
     }
 }

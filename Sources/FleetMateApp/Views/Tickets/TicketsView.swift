@@ -207,7 +207,7 @@ struct TicketsView: View {
     @State private var commentModel = CommentDraftModel()
     @State private var commentHasText = false
     private var newComment: String {
-        get { commentModel.text }
+        get { commentModel.currentText }
         nonmutating set { commentModel.text = newValue }
     }
     @State private var isCommentSectionExpanded = false
@@ -2831,6 +2831,7 @@ struct TicketsView: View {
             parentAuthor: entry.createdFullName,
             parentIsPrivate: entry.isPrivate == true,
             draft: draft,
+            commit: replyDrafts.model(for: entryId).editor,
             focusRequested: $replyFocused,
             isPosting: postingReplyEntryId == entryId,
             uploadProgress: postingReplyEntryId == entryId ? replyUploadProgress : nil,

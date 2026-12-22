@@ -11,6 +11,14 @@ import SwiftUI
 /// the host changes it, by clearing it after a post, quoting an entry or
 /// switching ticket, the editor reloads from it. Files and images that are
 /// pasted or dropped go to `onAttach`, as they did before.
+///
+/// With a `commit`, typing does not touch `draft` on every keystroke. The
+/// editor sits inside the ticket's scrolling activity, and any change SwiftUI
+/// sees there lays out the whole feed again, so a keystroke cost as much as
+/// the feed was long. Instead the text stays in the text view and is turned
+/// into the draft after a pause in typing, at once when the draft goes from
+/// blank to written or back, and whenever the host calls `commit.flush()`
+/// before it reads the draft to post, save or move to another ticket.
 struct ComposerEditor: View {
     @Binding var draft: String
     @Binding var focusRequested: Bool
@@ -20,17 +28,21 @@ struct ComposerEditor: View {
     var isDropTargeted = false
     var onAttach: (([PendingCommentAttachment]) -> Void)?
     var onDropTargeted: ((Bool) -> Void)?
+    /// Hands the host a way to publish typing that is still pending. Without
+    /// one, every keystroke is published as it happens.
+    var commit: ComposerCommit?
 
     @AppStorage(TicketBodyEditor.modeKey) private var storedMode = TdxRichBody.EditMode.richText.rawValue
     @Environment(\.appFontScale) private var fontScale
 
-    @State private var working = TdxRichBody(blocks: [])
     @State private var mode: TdxRichBody.EditMode?
     @State private var markdownText = ""
     @State private var richInitial = NSAttributedString()
     @State private var generation = 0
     @State private var notice: String?
-    @State private var lastPublished: String?
+    /// What typing changes. A plain reference, not observed, so a keystroke
+    /// is not a SwiftUI update.
+    @State private var live = ComposerLiveState()
     @StateObject private var handle = RichEditorHandle()
     @StateObject private var undoHub = EditorUndoHub()
 
@@ -67,10 +79,12 @@ struct ComposerEditor: View {
         }
         .onAppear {
             undoHub.apply = { mode, body in apply(mode, body) }
+            commit?.pending = { flushPending() }
             load(from: draft)
         }
+        .onDisappear { flushPending() }
         .onChange(of: draft) { _, new in
-            if new != lastPublished { load(from: new) }
+            if new != live.lastPublished { load(from: new) }
         }
     }
 
@@ -78,14 +92,19 @@ struct ComposerEditor: View {
     private func editor(for mode: TdxRichBody.EditMode) -> some View {
         switch mode {
         case .markdown:
-            MarkdownEditor(text: markdownText, generation: generation, baseSize: baseSize, hooks: hooks) { text in
-                markdownText = text
-                if let parsed = TdxRichBody.parse(markdown: text) { working = parsed }
+            MarkdownEditor(text: markdownText, generation: generation, baseSize: baseSize, hooks: hooks,
+                           onDeferredChange: commit == nil ? nil : { read, visible in
+                               holdForPause(visible) { if let parsed = TdxRichBody.parse(markdown: read()) { live.working = parsed } }
+                           }) { text in
+                if let parsed = TdxRichBody.parse(markdown: text) { live.working = parsed }
                 publish()
             }
         case .richText:
-            RichTextEditor(initial: richInitial, generation: generation, baseSize: baseSize, handle: handle, hooks: hooks) { body in
-                working = body
+            RichTextEditor(initial: richInitial, generation: generation, baseSize: baseSize, handle: handle, hooks: hooks,
+                           onDeferredChange: commit == nil ? nil : { read, visible in
+                               holdForPause(visible) { live.working = read() }
+                           }) { body in
+                live.working = body
                 publish()
             }
         }
@@ -94,8 +113,13 @@ struct ComposerEditor: View {
     // MARK: State
 
     private func load(from draft: String) {
-        lastPublished = draft
-        working = TdxComposerBody.body(fromDraft: draft)
+        // Text loaded from the host replaces anything still pending, so a
+        // pause timer can never write the old text over the new.
+        live.cancelPending()
+        live.lastPublished = draft
+        live.working = TdxComposerBody.body(fromDraft: draft)
+        live.publishedHasText = !TdxComposerBody.isBlank(live.working)
+        let working = live.working
         let preferred = TdxRichBody.EditMode(rawValue: storedMode) ?? .richText
         let other: TdxRichBody.EditMode = preferred == .richText ? .markdown : .richText
         if working.editingBlockers(for: preferred).isEmpty {
@@ -112,6 +136,7 @@ struct ComposerEditor: View {
     }
 
     private func prepare(_ new: TdxRichBody.EditMode) {
+        let working = live.working
         switch new {
         case .markdown:
             markdownText = working.markdown
@@ -124,6 +149,8 @@ struct ComposerEditor: View {
 
     private func switchMode(to new: TdxRichBody.EditMode) {
         guard let current = mode, new != current else { return }
+        flushPending()
+        let working = live.working
         let reasons = working.editingBlockers(for: new)
         guard reasons.isEmpty else {
             notice = "\(new.title) isn’t available for this text: \(reasons.joined(separator: ", "))."
@@ -133,11 +160,12 @@ struct ComposerEditor: View {
         storedMode = new.rawValue
         let before = (current, working)
         prepare(new)
-        undoHub.registerSwitch(undoTo: before, redoTo: (new, working))
+        undoHub.registerSwitch(undoTo: before, redoTo: (new, live.working))
     }
 
     private func apply(_ target: TdxRichBody.EditMode, _ body: TdxRichBody) {
-        working = body
+        live.cancelPending()
+        live.working = body
         notice = nil
         storedMode = target.rawValue
         prepare(target)
@@ -145,8 +173,70 @@ struct ComposerEditor: View {
     }
 
     private func publish() {
-        let next = TdxComposerBody.draft(from: working)
-        lastPublished = next
+        let next = TdxComposerBody.draft(from: live.working)
+        live.lastPublished = next
+        live.publishedHasText = !next.isEmpty
         if draft != next { draft = next }
+    }
+
+    /// A keystroke with a host that commits: remember how to read the text,
+    /// and publish now only when the draft becomes written or blank, which
+    /// the host's Post button follows. Otherwise wait for a pause.
+    private func holdForPause(_ hasVisibleText: Bool, _ read: @escaping () -> Void) {
+        live.pending = read
+        live.pendingCount += 1
+        commit?.typed?()
+        if hasVisibleText != live.publishedHasText {
+            flushPending()
+            return
+        }
+        live.pause?.cancel()
+        let pause = DispatchWorkItem { flushPending() }
+        live.pause = pause
+        DispatchQueue.main.asyncAfter(deadline: .now() + ComposerLiveState.pauseDelay, execute: pause)
+    }
+
+    /// Convert and publish what was typed since the last publish, if anything.
+    private func flushPending() {
+        guard let read = live.pending else { return }
+        live.cancelPending()
+        read()
+        live.flushCount += 1
+        publish()
+    }
+}
+
+/// Lets a host publish an editor's pending typing before it reads the draft.
+@MainActor
+final class ComposerCommit {
+    fileprivate(set) var pending: (() -> Void)?
+    /// Called on every keystroke, before anything is published, so the host
+    /// can tell someone is typing. Must stay cheap.
+    var typed: (() -> Void)?
+
+    /// Bring the bound draft up to date with the editor. Cheap when nothing
+    /// is pending.
+    func flush() { pending?() }
+}
+
+/// The parts of a composer that typing changes, held outside SwiftUI.
+@MainActor
+final class ComposerLiveState {
+    /// How long typing must pause before the draft is brought up to date.
+    static var pauseDelay: TimeInterval = 0.3
+
+    var working = TdxRichBody(blocks: [])
+    var lastPublished: String?
+    var publishedHasText = false
+    var pending: (() -> Void)?
+    var pause: DispatchWorkItem?
+    /// Keystrokes and conversions, for the tests' measurement.
+    var pendingCount = 0
+    var flushCount = 0
+
+    func cancelPending() {
+        pending = nil
+        pause?.cancel()
+        pause = nil
     }
 }

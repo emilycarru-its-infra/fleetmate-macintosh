@@ -31,6 +31,20 @@ final class CommentDraftModel: ObservableObject {
     var save: (_ text: String, _ ticketId: Int) -> Void = { UnsentDraftStore.setComment($0, ticketId: $1) }
     var saveDelay: Duration = .milliseconds(500)
 
+    /// Publishes what the editor holds but has not yet put in `text`.
+    let editor = ComposerCommit()
+
+    /// The draft including any typing the editor has not published yet. Read
+    /// this, not `text`, before posting, saving or moving to another ticket.
+    var currentText: String {
+        editor.flush()
+        return text
+    }
+
+    init() {
+        editor.typed = { [weak self] in self?.lastTyped = Date() }
+    }
+
     private var saveTask: Task<Void, Never>?
     private var unsaved = false
     /// Counts how often the draft changed, for the measurement in the tests.
@@ -49,6 +63,7 @@ final class CommentDraftModel: ObservableObject {
 
     /// Write any draft not yet saved.
     func flush() {
+        editor.flush()
         saveTask?.cancel()
         saveTask = nil
         guard unsaved, let ticketId else { return }
@@ -90,7 +105,8 @@ struct CommentComposerEditor: View {
             height: 90,
             isDropTargeted: isDropTargeted,
             onAttach: onAttach,
-            onDropTargeted: onDropTargeted
+            onDropTargeted: onDropTargeted,
+            commit: model.editor
         )
     }
 }

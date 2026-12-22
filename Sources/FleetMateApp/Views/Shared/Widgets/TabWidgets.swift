@@ -137,6 +137,8 @@ struct TicketsWidgetsSection: View {
     /// filter panel, the list and the widgets always agree.
     let filters: FilterState<TicketFilterCategory>
     var isLoading = false
+    /// Called when a widget changes the filters.
+    var onFilter: () -> Void = {}
 
     private var selected: [TicketFilterCategory: Set<String>] { filters.selectedValues }
 
@@ -202,6 +204,7 @@ struct TicketsWidgetsSection: View {
 
     private func toggle(_ category: TicketFilterCategory, _ label: String) {
         filters.toggle(value: label, in: category)
+        onFilter()
     }
 
     /// Statuses that count as open (everything shown but On Hold), for the
@@ -229,6 +232,7 @@ struct TicketsWidgetsSection: View {
             TicketKPITile(title: "Open", value: TicketStats(tickets: tickets(nil)).open, icon: "ticket",
                           color: .purple, isOn: openOn, help: "Show open tickets") {
                 filters.selectedValues[.status] = openOn ? [] : openStatuses
+                onFilter()
             },
             TicketKPITile(title: "On Hold", value: TicketStats(tickets: tickets(nil)).onHold, icon: "pause.circle",
                           color: .yellow, isOn: onHold.0, help: "Show tickets on hold", action: onHold.1),

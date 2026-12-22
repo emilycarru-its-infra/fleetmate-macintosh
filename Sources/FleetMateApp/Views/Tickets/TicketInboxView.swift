@@ -10,6 +10,9 @@ struct TicketInboxView: View {
     /// The ticket open in the workspace. When it moves elsewhere the row
     /// deselects, so clicking that row opens its ticket again.
     var openTicketId: Int?
+    /// Tickets whose comments are left out, under Assigned to Me.
+    var hiddenTicketIds: Set<Int> = []
+    var showAll: () -> Void = {}
     let onSelect: (TicketInboxItem) -> Void
     /// The selected comment as its notification email, opened under its row.
     var emailPage: ((TicketInboxItem) -> (html: String, baseURL: URL?))?
@@ -22,15 +25,32 @@ struct TicketInboxView: View {
     @State private var expandedItemId: Int?
 
     private var items: [TicketInboxItem] {
-        let all = inbox.inbox?.sortedItems ?? []
+        var all = inbox.inbox?.sortedItems ?? []
+        if !hiddenTicketIds.isEmpty {
+            all = all.filter { !hiddenTicketIds.contains($0.ticketId) || $0.id == selectedItemId }
+        }
         guard showUnreadOnly else { return all }
         return all.filter { !inbox.isRead($0) || $0.id == selectedItemId }
+    }
+
+    /// Unread comments Assigned to Me leaves out; the badge still counts them,
+    /// so the footer says where they are.
+    private var hiddenUnreadCount: Int {
+        guard !hiddenTicketIds.isEmpty else { return 0 }
+        return (inbox.inbox?.items ?? []).reduce(0) {
+            $0 + (hiddenTicketIds.contains($1.ticketId) && $1.id != selectedItemId && !inbox.isRead($1) ? 1 : 0)
+        }
     }
 
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    hiddenFooter
+                    footer
+                }
+            }
     }
 
     @ViewBuilder
@@ -127,6 +147,23 @@ struct TicketInboxView: View {
         Button("Copy Ticket Number") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(String(item.ticketId), forType: .string)
+        }
+    }
+
+    @ViewBuilder
+    private var hiddenFooter: some View {
+        let count = hiddenUnreadCount
+        if count > 0 {
+            HStack(spacing: 6) {
+                Text("\(count) unread on tickets not assigned to you")
+                    .foregroundStyle(.secondary)
+                Button("Show All", action: showAll)
+                    .buttonStyle(.link)
+            }
+            .appFont(.caption)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
         }
     }
 

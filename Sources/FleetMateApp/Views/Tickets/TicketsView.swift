@@ -123,7 +123,11 @@ struct TicketsView: View {
     /// Share of the width the ticket detail takes when it opens.
     @State private var detailFraction = 0.5
     /// Narrows the list to tickets the signed-in person is responsible for.
-    @AppStorage("tickets.assignedToMe") private var assignedToMe = false
+    /// On at every launch; turning it off lasts until the app quits.
+    private var assignedToMe: Bool {
+        get { appState.ticketsAssignedToMe }
+        nonmutating set { appState.ticketsAssignedToMe = newValue }
+    }
     @State private var searchText = ""
     @State private var sortField: TicketSortField = .modified
     @State private var sortAscending = false
@@ -265,7 +269,8 @@ struct TicketsView: View {
     @State private var feedFilter: FeedFilterType = .comments
 
     // View mode
-    @State private var viewMode: TicketViewMode = .table
+    /// Tickets opens on the Inbox.
+    @State private var viewMode: TicketViewMode = .inbox
     @AppStorage(TicketInboxView.unreadOnlyKey) private var inboxUnreadOnly = false
     @State private var boardGroupBy: BoardGroupBy = .responsible
 
@@ -518,10 +523,7 @@ struct TicketsView: View {
 
         // Assigned to Me: the signed-in TDX person is the responsible one.
         if assignedToMe, let me = appState.tdxMe {
-            result = result.filter { ticket in
-                if let uid = me.uid, let responsible = ticket.responsibleUid { return uid == responsible }
-                return me.fullName != nil && ticket.responsibleFullName == me.fullName
-            }
+            result = result.filter { $0.isAssigned(to: me) }
         }
 
         // Filter panel selections
@@ -733,7 +735,10 @@ struct TicketsView: View {
                 TicketsWidgetsSection(
                     tickets: { ticketsMatching(ignoring: $0) },
                     filters: filters,
-                    isLoading: isLoading
+                    isLoading: isLoading,
+                    // The filters narrow tickets, not comments: picking one
+                    // from the Inbox shows the tickets it picked.
+                    onFilter: { leaveInbox() }
                 )
             }
             contentSection
@@ -874,9 +879,13 @@ struct TicketsView: View {
             if mode == .inbox { showFilters = false }
         }
         // Assigned to Me is a work queue, read as a list: turning it on from
-        // the board switches back to List.
+        // the board switches back to List. The Inbox narrows in place.
         .onChange(of: assignedToMe) { _, isOn in
-            if isOn { viewMode = .table }
+            if isOn, viewMode == .board { viewMode = .table }
+        }
+        // Search finds tickets, so it shows them.
+        .onChange(of: searchText) { _, text in
+            if !text.isEmpty { leaveInbox() }
         }
         .onAppear {
             applyMeMode()
@@ -904,12 +913,15 @@ struct TicketsView: View {
         .task(id: searchText) { await resolveRequestorHits() }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
-                TicketInboxToolbarButton(inbox: appState.ticketInbox, isSelected: viewMode == .inbox) {
-                    viewMode = viewMode == .inbox ? .table : .inbox
-                }
-                ViewModePill(selection: $viewMode)
+                ViewModePill(selection: $viewMode, inbox: appState.ticketInbox)
+            }
 
-                if viewMode == .board {
+            // The view switch and the filters are separate capsules in every
+            // view. On the board its grouping menu, a capsule of its own,
+            // splits them. Elsewhere an empty item without glass does:
+            // ToolbarSpacer does not split items placed in `.navigation`.
+            if viewMode == .board {
+                ToolbarItem(placement: .navigation) {
                     // A menu-style Picker in the toolbar draws an empty
                     // capsule once a value is chosen, so the menu carries its
                     // own label naming the current grouping, with the choices
@@ -932,7 +944,16 @@ struct TicketsView: View {
                     .accessibilityLabel("Group by")
                     .accessibilityValue(boardGroupBy.rawValue)
                 }
+            } else {
+                ToolbarItem(placement: .navigation) {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .accessibilityHidden(true)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
 
+            ToolbarItemGroup(placement: .navigation) {
                 // No expand/collapse-all button here on purpose. Finder, Xcode,
                 // and Mail keep outline folding on the outline itself:
                 // option-click a triangle, arrow keys, and a context menu. A
@@ -950,7 +971,7 @@ struct TicketsView: View {
                     }
                 }
 
-                Toggle(isOn: $assignedToMe) {
+                Toggle(isOn: $appState.ticketsAssignedToMe) {
                     Label("Assigned to Me", systemImage: assignedToMe ? "person.crop.circle.fill" : "person.crop.circle")
                         .labelStyle(AdaptiveLabelStyle(iconOnly: compactToolbar))
                         // No foreground colour of our own: depending on the
@@ -1152,6 +1173,17 @@ struct TicketsView: View {
         if viewMode == .inbox { startInbox(scanNow: true) }
     }
 
+    private func leaveInbox() {
+        if viewMode == .inbox { viewMode = .table }
+    }
+
+    /// Tickets known to be someone else's, whose comments the Inbox leaves out
+    /// under Assigned to Me. A ticket that isn't loaded keeps its comments.
+    private var othersTicketIds: Set<Int> {
+        guard assignedToMe, let me = appState.tdxMe else { return [] }
+        return Set(appState.cachedTickets.filter { !$0.isAssigned(to: me) }.compactMap(\.id))
+    }
+
     /// Inbox mode: the comments in the list's place, the ticket beside them.
     private var ticketsInboxView: some View {
         DetailSplitView(fraction: $detailFraction, showsDetail: selectedTicket != nil) {
@@ -1159,6 +1191,8 @@ struct TicketsView: View {
                 inbox: appState.ticketInbox,
                 requiresSignIn: appState.requiresTdxSsoLogin,
                 openTicketId: selectedId,
+                hiddenTicketIds: othersTicketIds,
+                showAll: { assignedToMe = false },
                 onSelect: { item in
                     selectedTicketIds = [item.ticketId]
                     focusFeedEntryId = item.id
@@ -2960,6 +2994,7 @@ struct TicketsView: View {
               let category = TicketFilterCategory(rawValue: link.category) else { return }
         appState.navigateToModuleFilter = nil
         filters.selectedValues[category] = [resolveFilterValue(link.value, in: filters.availableValues[category])]
+        leaveInbox()
     }
 
     // MARK: - Data Loading
@@ -4109,56 +4144,27 @@ struct TicketStatusBadge: View {
 
 // MARK: - View Mode Pill Toggle
 
-/// Observing the inbox here keeps badge/scanner updates out of the List and Board.
-struct TicketInboxToolbarButton: View {
-    @AppStorage(InboxBadge.settingKey) private var showInboxBadges: Bool = InboxBadge.defaultValue()
-    @ObservedObject var inbox: TicketInboxModel
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        InboxBadgeButton(isSelected: isSelected, unreadCount: inbox.unreadCount, showBadge: showInboxBadges, action: action)
-    }
-}
-
-/// The ticket workspace stays selected while its Inbox is open.
+/// Inbox, List and Board. Observing the inbox here keeps badge and scanner
+/// updates out of the ticket screen.
 struct ViewModePill: View {
+    @AppStorage(InboxBadge.settingKey) private var showInboxBadges: Bool = InboxBadge.defaultValue()
     @Binding var selection: TicketViewMode
+    @ObservedObject var inbox: TicketInboxModel
 
     var body: some View {
         SegmentedPill(
             selection: $selection,
-            options: [.table, .board],
-            label: { mode in mode == .table ? "List" : "Board" },
-            segmentWidth: nil
-        )
-    }
-}
-
-/// The Inbox toggle: a standard toolbar button, so it takes the system's
-/// glass, with Mail's red count badge on its top-trailing corner.
-struct InboxBadgeButton: View {
-    let isSelected: Bool
-    let unreadCount: Int
-    var showBadge = true
-    let action: () -> Void
-
-    var body: some View {
-        // A toggle, like Assigned to Me, so the toolbar shows when the Inbox is on.
-        Toggle(isOn: Binding(get: { isSelected }, set: { _ in action() })) {
-            Label("Inbox", systemImage: isSelected ? "envelope.fill" : "envelope")
-                .overlay(alignment: .topTrailing) {
-                    if showBadge && unreadCount > 0 {
-                        UnreadBadge(count: unreadCount)
-                            .offset(x: 8, y: -7)
-                    }
+            options: [.inbox, .table, .board],
+            label: { mode in
+                switch mode {
+                case .inbox: return "Inbox"
+                case .table: return "List"
+                case .board: return "Board"
                 }
-        }
-        .toggleStyle(.button)
-        .help(unreadCount > 0 ? "Inbox — \(unreadCount) unread" : "Inbox")
-        .accessibilityLabel("Inbox")
-        .accessibilityValue(unreadCount > 0 ? "\(unreadCount) unread" : "No unread")
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            },
+            segmentWidth: nil,
+            badge: { $0 == .inbox && showInboxBadges ? inbox.unreadCount : 0 }
+        )
     }
 }
 

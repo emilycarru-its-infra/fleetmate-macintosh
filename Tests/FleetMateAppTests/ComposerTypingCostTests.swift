@@ -282,6 +282,13 @@ final class ComposerTypingCostTests: XCTestCase {
         }
     }
 
+    /// Milliseconds a keystroke may take. A development Mac measures about 1;
+    /// hosted CI runners have measured 5 to 12 for the same code, so they get
+    /// more room, still under the 32 to 43 a Mac took before typing was split
+    /// from the feed.
+    private static let keystrokeBudget: Double =
+        ProcessInfo.processInfo.environment["CI"] == nil ? 8 : 24
+
     /// The whole ticket screen, with a long feed and a long comment: a
     /// keystroke stays well under one frame, and the draft still reaches disk.
     func testATicketScreenKeystrokeStaysUnderBudget() throws {
@@ -332,7 +339,7 @@ final class ComposerTypingCostTests: XCTestCase {
                 let typical = median(costs)
                 print(String(format: "MEASURE ticket screen %@ keystroke median=%.2fms max=%.2fms (was ~32-43ms)",
                              mode.rawValue, typical, costs.max() ?? 0))
-                XCTAssertLessThan(typical, 8, "\(mode): a keystroke in the ticket screen costs \(typical) ms")
+                XCTAssertLessThan(typical, Self.keystrokeBudget, "\(mode): a keystroke in the ticket screen costs \(typical) ms")
 
                 // The pause publishes and the draft model saves it under this ticket.
                 let saved = Date().addingTimeInterval(5)

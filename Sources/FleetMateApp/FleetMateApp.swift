@@ -1414,6 +1414,10 @@ class AppState: ObservableObject {
     /// itself can't say who you are. This is resolved separately from the
     /// signed-in Azure identity and is what "Assign to me" acts on.
     @Published var tdxMe: TdxPerson?
+    /// Whether Tickets shows only the signed-in person's tickets. Not saved, so
+    /// the app always opens on their own work; kept here so it survives
+    /// switching tabs.
+    @Published var ticketsAssignedToMe = true
     /// Comments across all tickets that notified `tdxMe`.
     let ticketInbox = TicketInboxModel()
     /// Mirrors the inbox's unread count onto the Dock icon. Nil in the helper.

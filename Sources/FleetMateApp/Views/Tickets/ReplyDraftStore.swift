@@ -11,6 +11,8 @@ final class ReplyDraftModel: ObservableObject {
         }
     }
     fileprivate var changed: ((_ textChanged: Bool) -> Void)?
+    /// Publishes what the reply's editor holds but has not yet put in `draft`.
+    let editor = ComposerCommit()
 
     /// A change the person made by typing or attaching.
     func type(_ new: FeedReplyDraft, store: ReplyDraftStore) {
@@ -44,6 +46,7 @@ final class ReplyDraftStore {
 
     subscript(entryId: Int) -> FeedReplyDraft? {
         get {
+            models[entryId]?.editor.flush()
             guard let draft = models[entryId]?.draft, !draft.isEmpty else { return nil }
             return draft
         }
@@ -62,6 +65,7 @@ final class ReplyDraftStore {
         if let model = models[entryId] { return model }
         let model = ReplyDraftModel()
         model.changed = { [weak self] _ in self?.draftChanged() }
+        model.editor.typed = { [weak self] in self?.noteTyped() }
         models[entryId] = model
         return model
     }
@@ -74,6 +78,7 @@ final class ReplyDraftStore {
 
     /// Write any change not yet saved.
     func flush() {
+        for model in models.values { model.editor.flush() }
         saveTask?.cancel()
         saveTask = nil
         guard unsaved else { return }

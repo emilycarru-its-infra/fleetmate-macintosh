@@ -4163,6 +4163,8 @@ struct ViewModePill: View {
                 }
             },
             segmentWidth: nil,
+            // The three views are one click away at any window width.
+            foldsWhenCompact: false,
             badge: { $0 == .inbox && showInboxBadges ? inbox.unreadCount : 0 }
         )
     }

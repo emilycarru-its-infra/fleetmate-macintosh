@@ -33,7 +33,7 @@ public enum AppleOrgKeyVault {
     public static func secret(_ name: String, in vault: String,
                               run: (@Sendable ([String]) async -> ProcessOutput)? = nil) async throws -> String {
         let args = ["keyvault", "secret", "show", "--vault-name", vault, "--name", name, "--query", "value", "-o", "tsv"]
-        let runner = run ?? { args in await ProcessRunner.run(AzTokenSource.locateAz(), args) }
+        let runner = run ?? { args in await ProcessRunner.run(AzTokenSource.locateAz(), args, timeout: timeout) }
         guard let r = await FirstOf.value(within: timeout, { await runner(args) }) else {
             throw AppleOrgError.keyVault(name, "az did not answer within \(timeout.components.seconds) seconds")
         }

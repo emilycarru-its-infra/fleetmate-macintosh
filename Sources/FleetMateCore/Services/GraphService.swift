@@ -82,7 +82,8 @@ public class GraphService {
         // Use Azure CLI SSO
         let result = await ProcessRunner.run(
             "az",
-            ["account", "get-access-token", "--resource", graphResourceId, "--query", "accessToken", "-o", "tsv"]
+            ["account", "get-access-token", "--resource", graphResourceId, "--query", "accessToken", "-o", "tsv"],
+            timeout: ProcessRunner.azTimeout
         )
         guard result.succeeded else {
             print("Azure CLI failed to get token. Run 'az login' first. \(result.stderr)")

@@ -185,7 +185,7 @@ public enum CliAccountProbe {
 
     /// Who `az` is signed in as, or nil.
     public static func azAccount() async -> CliAccount? {
-        let result = await ProcessRunner.run(ProcessRunner.resolve("az"), ["account", "show", "-o", "json"])
+        let result = await ProcessRunner.run(ProcessRunner.resolve("az"), ["account", "show", "-o", "json"], timeout: ProcessRunner.azTimeout)
         guard result.succeeded else { return nil }
         return parseAzAccount(result.stdout)
     }

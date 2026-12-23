@@ -86,4 +86,51 @@ final class ProcessRunnerTests: XCTestCase {
         // Not installed anywhere we look — hand the bare name to the env fallback.
         XCTAssertEqual(ProcessRunner.resolve("tool-that-is-not-here"), "tool-that-is-not-here")
     }
+
+    func testATimeoutStopsTheProcessAndWhatItStarted() throws {
+        let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: pidFile) }
+
+        // A script around the real program, the way `az` is packaged.
+        let started = Date()
+        let result = ProcessRunner.runSync(
+            "/bin/sh", ["-c", "sleep 60 & echo $! > '\(pidFile.path)'; wait"],
+            timeout: .seconds(1)
+        )
+
+        XCTAssertTrue(result.timedOut)
+        XCTAssertFalse(result.succeeded)
+        XCTAssertTrue(result.stderr.contains("did not finish within 1 seconds"), result.stderr)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+
+        let text = try String(contentsOf: pidFile, encoding: .utf8)
+        let child = try XCTUnwrap(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        XCTAssertTrue(exits(child), "the inner process outlived the timeout")
+    }
+
+    func testATimeoutStopsAProcessThatIgnoresTermination() {
+        let started = Date()
+        let result = ProcessRunner.runSync(
+            "/bin/sh", ["-c", "trap '' TERM; while :; do sleep 1; done"],
+            timeout: .seconds(1)
+        )
+        XCTAssertTrue(result.timedOut)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
+    func testAProcessInsideItsTimeoutIsUnaffected() {
+        let result = ProcessRunner.runSync("/bin/echo", ["hello"], timeout: .seconds(30))
+        XCTAssertEqual(result.stdout, "hello\n")
+        XCTAssertTrue(result.succeeded)
+        XCTAssertFalse(result.timedOut)
+    }
+
+    /// Whether `pid` is gone within a few seconds; launchd reaps it.
+    private func exits(_ pid: pid_t) -> Bool {
+        for _ in 0..<50 {
+            if kill(pid, 0) == -1 { return true }
+            usleep(100_000)
+        }
+        return false
+    }
 }

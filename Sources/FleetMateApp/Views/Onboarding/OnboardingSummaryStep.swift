@@ -267,7 +267,7 @@ struct OnboardingSummaryStep: View {
     private func testGraph(config: FleetMateConfig) async -> ConnectionTestResult {
         if wizardState.graphAuthMode == .sso {
             // Check if az CLI is available and logged in to the right tenant
-            let result = await ProcessRunner.run("az", ["account", "show", "--query", "tenantId", "-o", "tsv"])
+            let result = await ProcessRunner.run("az", ["account", "show", "--query", "tenantId", "-o", "tsv"], timeout: ProcessRunner.azTimeout)
             guard result.exitCode != -1 else {
                 return ConnectionTestResult(service: "Microsoft Graph", success: false, message: "Azure CLI not found")
             }

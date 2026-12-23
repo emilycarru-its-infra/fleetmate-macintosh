@@ -24,7 +24,8 @@ public actor PlannerSyncService {
         let result = await ProcessRunner.run(
             "az",
             ["account", "get-access-token", "--resource",
-             "https://graph.microsoft.com", "--query", "accessToken", "-o", "tsv"]
+             "https://graph.microsoft.com", "--query", "accessToken", "-o", "tsv"],
+            timeout: ProcessRunner.azTimeout
         )
         guard result.succeeded else {
             print("Planner: Could not get Graph token from Azure CLI. \(result.stderr)")

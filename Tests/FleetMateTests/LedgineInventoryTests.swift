@@ -19,15 +19,15 @@ final class LedgineInventoryTests: XCTestCase {
     private func ledgineConfig(_ backend: String = "ledgine") -> FleetMateConfig {
         var config = snipeConfig()
         config.inventoryBackend = backend
-        config.cellarumUrl = "https://ledgine.example.com"
-        config.cellarumOidcAudience = "api://00000000-0000-0000-0000-000000000000"
+        config.ledgineUrl = "https://ledgine.example.com"
+        config.ledgineOidcAudience = "api://00000000-0000-0000-0000-000000000000"
         return config
     }
 
     /// Records every request and answers from a closure keyed on the call.
     final class FakeTransport: InventoryTransport, @unchecked Sendable {
         struct Call { let method: String; let path: String; let query: [String: [String]]; let body: Data?; let headers: [String: String] }
-        let backend: InventoryBackend = .cellarum
+        let backend: InventoryBackend = .ledgine
         var calls: [Call] = []
         var answer: (Call) -> InventoryApi.Response = { _ in InventoryApi.Response(status: 200, data: Data("[]".utf8)) }
 
@@ -81,20 +81,18 @@ final class LedgineInventoryTests: XCTestCase {
 
     // MARK: Backend switch
 
-    func testBackendAcceptsLedgineAsAnAliasOfCellarum() throws {
+    func testTheBackendIsReadByName() throws {
         XCTAssertEqual(InventoryBackend.parse(nil), .snipe)
         XCTAssertEqual(InventoryBackend.parse(""), .snipe)
         XCTAssertEqual(InventoryBackend.parse("snipe"), .snipe)
         XCTAssertEqual(InventoryBackend.parse("Snipe-IT"), .snipe)
         XCTAssertEqual(InventoryBackend.parse("snipeit"), .snipe)
-        XCTAssertEqual(InventoryBackend.parse("cellarum"), .cellarum)
-        XCTAssertEqual(InventoryBackend.parse("ledgine"), .cellarum)
-        XCTAssertEqual(InventoryBackend.parse("  Ledgine "), .cellarum)
+        XCTAssertEqual(InventoryBackend.parse("ledgine"), .ledgine)
+        XCTAssertEqual(InventoryBackend.parse("  Ledgine "), .ledgine)
         XCTAssertNil(InventoryBackend.parse("other"))
-        XCTAssertEqual(InventoryBackend.cellarum.displayName, "Ledgine")
+        XCTAssertEqual(InventoryBackend.ledgine.displayName, "Ledgine")
 
-        XCTAssertEqual(try InventoryBackend.configured(ledgineConfig("ledgine")), .cellarum)
-        XCTAssertEqual(try InventoryBackend.configured(ledgineConfig("cellarum")), .cellarum)
+        XCTAssertEqual(try InventoryBackend.configured(ledgineConfig()), .ledgine)
         XCTAssertEqual(try InventoryBackend.configured(snipeConfig()), .snipe)
         var unknown = snipeConfig()
         unknown.inventoryBackend = "other"
@@ -103,41 +101,14 @@ final class LedgineInventoryTests: XCTestCase {
         }
     }
 
-    func testManagedSettingsAreReadUnderTheLedgineNamesAndTheEarlierOnes() {
-        var named = FleetMateConfig()
+    func testManagedSettingsAreRead() {
+        var config = FleetMateConfig()
         FleetMateConfig.apply(credentials: [
-            "ledgineUrl": "https://new.example.com", "cellarumUrl": "https://old.example.com",
-            "ledgineOidcAudience": "api://new", "ledgineWebUrl": "https://web.example.com",
-        ], into: &named)
-        XCTAssertEqual(named.cellarumUrl, "https://new.example.com")
-        XCTAssertEqual(named.cellarumOidcAudience, "api://new")
-        XCTAssertEqual(named.ledgineWebUrl, "https://web.example.com")
-
-        var earlier = FleetMateConfig()
-        FleetMateConfig.apply(credentials: ["cellarumUrl": "https://old.example.com", "cellarumOidcAudience": "api://old"], into: &earlier)
-        XCTAssertEqual(earlier.cellarumUrl, "https://old.example.com")
-        XCTAssertEqual(earlier.cellarumOidcAudience, "api://old")
-    }
-
-    func testTheConfigFileIsReadUnderTheLedgineNamesAndTheEarlierOnes() throws {
-        // A complete file decodes; a partial one goes through the fallback reader.
-        for base in [try YAMLEncoder().encode(FleetMateConfig()), ""] {
-            for prefix in ["ledgine", "cellarum"] {
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).yaml")
-                defer { try? FileManager.default.removeItem(at: file) }
-                try (base + "inventory_backend: ledgine\n\(prefix)_url: https://a.example.com\n\(prefix)_oidc_audience: api://a\n")
-                    .write(to: file, atomically: true, encoding: .utf8)
-                var config = FleetMateConfig()
-                if base.isEmpty {
-                    XCTAssertNil(FleetMateConfig.loadFromFile(path: file.path))
-                    FleetMateConfig.loadConfigDictionary(path: file.path, into: &config)
-                } else {
-                    config = try XCTUnwrap(FleetMateConfig.loadFromFile(path: file.path))
-                }
-                XCTAssertEqual(config.cellarumUrl, "https://a.example.com", prefix)
-                XCTAssertEqual(config.cellarumOidcAudience, "api://a", prefix)
-            }
-        }
+            "ledgineUrl": "https://api.example.com", "ledgineOidcAudience": "api://new", "ledgineWebUrl": "https://web.example.com",
+        ], into: &config)
+        XCTAssertEqual(config.ledgineUrl, "https://api.example.com")
+        XCTAssertEqual(config.ledgineOidcAudience, "api://new")
+        XCTAssertEqual(config.ledgineWebUrl, "https://web.example.com")
     }
 
     func testSnipeStaysTheDefaultAndConfigured() {
@@ -154,32 +125,30 @@ final class LedgineInventoryTests: XCTestCase {
     }
 
     func testLedgineSelectedTurnsSnipeOff() {
-        for backend in ["ledgine", "cellarum"] {
-            let config = ledgineConfig(backend)
-            XCTAssertFalse(config.usesSnipeInventory)
-            XCTAssertFalse(config.isSnipeConfigured, "Snipe-IT must not count as configured with \(backend) selected")
-            XCTAssertTrue(config.isLedgineConfigured)
-            XCTAssertTrue(config.isInventoryConfigured)
-            XCTAssertTrue(FleetModule.inventory.isConfigured(config))
+        let config = ledgineConfig()
+        XCTAssertFalse(config.usesSnipeInventory)
+        XCTAssertFalse(config.isSnipeConfigured, "Snipe-IT must not count as configured with Ledgine selected")
+        XCTAssertTrue(config.isLedgineConfigured)
+        XCTAssertTrue(config.isInventoryConfigured)
+        XCTAssertTrue(FleetModule.inventory.isConfigured(config))
 
-            let snipe = SnipeService(config: config)
-            XCTAssertFalse(snipe.isConfigured)
-            XCTAssertFalse(snipe.shouldAttemptSso)
+        let snipe = SnipeService(config: config)
+        XCTAssertFalse(snipe.isConfigured)
+        XCTAssertFalse(snipe.shouldAttemptSso)
 
-            let message = SnipeService.notSelectedMessage(config)
-            XCTAssertNotNil(message)
-            XCTAssertTrue(message?.contains("not selected") == true)
-        }
+        let message = SnipeService.notSelectedMessage(config)
+        XCTAssertNotNil(message)
+        XCTAssertTrue(message?.contains("not selected") == true)
     }
 
     func testLedgineNeedsAUrlAndTheAudienceOrAKey() {
         var config = ledgineConfig()
-        config.cellarumOidcAudience = nil
+        config.ledgineOidcAudience = nil
         XCTAssertFalse(config.isLedgineConfigured)
         XCTAssertFalse(config.isInventoryConfigured)
-        config.cellarumApiKey = "example-scoped-key"
+        config.ledgineApiKey = "example-scoped-key"
         XCTAssertTrue(config.isLedgineConfigured)
-        config.cellarumUrl = nil
+        config.ledgineUrl = nil
         XCTAssertFalse(config.isLedgineConfigured)
     }
 
@@ -206,7 +175,7 @@ final class LedgineInventoryTests: XCTestCase {
         let fake = FakeTransport()
         let source = InventoryAssetSources.make(config: config, snipe: SnipeService(config: snipeConfig()), ledgineTransport: fake)
         XCTAssertFalse(source is SnipeService)
-        XCTAssertEqual(source.backend, .cellarum)
+        XCTAssertEqual(source.backend, .ledgine)
         XCTAssertEqual(source.capabilities, .ledgine)
         XCTAssertNil(source.webUrl(forAssetId: 1042), "No web address is configured, so no link is guessed")
         var linked = config
@@ -751,17 +720,17 @@ final class LedgineInventoryTests: XCTestCase {
 
     func testAFailedLedgineLookupStopsTheWipeButSnipeCarriesOn() {
         let none = InventoryTargetLookup.noLocation("Nowhere", candidates: ["Campus / Nowhere else"])
-        let ledgine = none.failure(backend: .cellarum)
+        let ledgine = none.failure(backend: .ledgine)
         XCTAssertEqual(ledgine?.stopsWipe, true, "Ledgine stops even when serials or a file were given too")
         XCTAssertEqual(ledgine?.candidates, ["Campus / Nowhere else"])
         XCTAssertTrue(ledgine?.message.contains("exactly matches 'Nowhere'") == true)
         for lookup in [InventoryTargetLookup.ambiguousLocation("x", candidates: []), .noModel("x", candidates: []),
                        .ambiguousModel("x", candidates: [])] {
-            XCTAssertEqual(lookup.failure(backend: .cellarum)?.stopsWipe, true)
+            XCTAssertEqual(lookup.failure(backend: .ledgine)?.stopsWipe, true)
         }
         let snipe = InventoryTargetLookup.noLocation("Nowhere", candidates: []).failure(backend: .snipe)
         XCTAssertEqual(snipe, .init(message: "No Snipe-IT location matches 'Nowhere'", candidates: [], stopsWipe: false))
-        XCTAssertNil(InventoryTargetLookup.targets(InventoryTargets(serials: [])).failure(backend: .cellarum))
+        XCTAssertNil(InventoryTargetLookup.targets(InventoryTargets(serials: [])).failure(backend: .ledgine))
     }
 
     // MARK: Status and sign-in
@@ -798,7 +767,7 @@ final class LedgineInventoryTests: XCTestCase {
 
     func testUnconfiguredLedgineThrowsInsteadOfCalling() async {
         var config = ledgineConfig()
-        config.cellarumUrl = nil
+        config.ledgineUrl = nil
         let source = LedgineInventoryService(config: config)
         XCTAssertFalse(source.isConfigured)
         do {
@@ -844,9 +813,9 @@ final class LedgineInventoryTests: XCTestCase {
 
     func testAgentContextUsesTheInventoryCommandOnLedgine() throws {
         let asset = try XCTUnwrap(LedgineAssetMapping.asset(from: Self.item(number: 1042)))
-        let context = AgentContext.asset(asset, webBase: "https://inventory.example.com", backend: .cellarum)
+        let context = AgentContext.asset(asset, webBase: "https://inventory.example.com", backend: .ledgine)
         XCTAssertEqual(context.url, "https://inventory.example.com/lookup?q=1042")
-        XCTAssertNil(AgentContext.asset(asset, webBase: nil, backend: .cellarum).url)
+        XCTAssertNil(AgentContext.asset(asset, webBase: nil, backend: .ledgine).url)
         XCTAssertEqual(context.source, "Ledgine")
         XCTAssertTrue(context.markdown.contains("fleetmate inventory assets find-tag --id LT-0001"))
         XCTAssertFalse(context.markdown.contains("fleetmate snipe"))

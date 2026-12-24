@@ -94,19 +94,18 @@ public struct FleetMateConfig: Codable {
     public var snipeAuthMethod: SnipeAuthMethod = .auto
 
     /// Which inventory system `fleetmate inventory` talks to: `snipe` (default)
-    /// or `cellarum`. One switch moves every inventory operation across; the
+    /// or `ledgine`. One switch moves every inventory operation across; the
     /// operation names stay the same. YAML `inventory_backend`, profile
     /// `inventoryBackend`, or FLEETMATE_INVENTORY_BACKEND.
     public var inventoryBackend: String?
-    /// Ledgine deployment root (with or without `/api/v1`), from `ledgine_url` or its
-    /// earlier name `cellarum_url`; the audience below is named the same way.
-    public var cellarumUrl: String?
+    /// Ledgine deployment root (with or without `/api/v1`).
+    public var ledgineUrl: String?
     /// Where Ledgine's web app is served, for "Open in Ledgine" links.
     public var ledgineWebUrl: String?
-    /// Entra audience for a Cellarum bearer token minted off the operator's sign-in.
-    public var cellarumOidcAudience: String?
-    /// Scoped Cellarum API key, sent as X-API-Key when no audience is set.
-    public var cellarumApiKey: String?
+    /// Entra audience for a Ledgine bearer token minted off the operator's sign-in.
+    public var ledgineOidcAudience: String?
+    /// Scoped Ledgine API key, sent as X-API-Key when no audience is set.
+    public var ledgineApiKey: String?
     public var snipeSsoEnabled: Bool = true
 
     // Microsoft Graph settings - shared tenant
@@ -274,10 +273,10 @@ public struct FleetMateConfig: Codable {
         case snipeApiKey = "snipe_api_key"
         case snipeOidcAudience = "snipe_oidc_audience"
         case inventoryBackend = "inventory_backend"
-        case cellarumUrl = "cellarum_url"
+        case ledgineUrl = "ledgine_url"
         case ledgineWebUrl = "ledgine_web_url"
-        case cellarumOidcAudience = "cellarum_oidc_audience"
-        case cellarumApiKey = "cellarum_api_key"
+        case ledgineOidcAudience = "ledgine_oidc_audience"
+        case ledgineApiKey = "ledgine_api_key"
         case graphTenantId = "graph_tenant_id"
         case azureTenantId = "azure_tenant_id"
         case azureSubscriptionId = "azure_subscription_id"
@@ -393,10 +392,10 @@ public struct FleetMateConfig: Codable {
         snipeSsoEnabled = false
         snipeOidcAudience = nil
         inventoryBackend = nil
-        cellarumUrl = nil
+        ledgineUrl = nil
         ledgineWebUrl = nil
-        cellarumOidcAudience = nil
-        cellarumApiKey = nil
+        ledgineOidcAudience = nil
+        ledgineApiKey = nil
         teamsApiUrl = nil
         teamsApiScope = nil
         teamsApiPurpose = nil
@@ -427,7 +426,7 @@ public struct FleetMateConfig: Codable {
         }
 
         // Parse as dictionary to allow missing keys (FleetMateConfig decode requires all keys)
-        guard let yaml = try? Yams.load(yaml: contents) as? [String: Any] else {
+        guard let yaml = (try? Yams.load(yaml: contents) as? [String: Any]).map({ EarlierSettingNames.renamed($0) }) else {
             FileHandle.standardError.write(Data("[FleetMate] Failed to parse \(secretsPath)\n".utf8))
             return false
         }
@@ -507,28 +506,29 @@ public struct FleetMateConfig: Codable {
               var config = try? YAMLDecoder().decode(FleetMateConfig.self, from: contents) else {
             return nil
         }
-        if let yaml = try? Yams.load(yaml: contents) as? [String: Any] { applyLedgineNames(yaml, into: &config) }
+        if let yaml = (try? Yams.load(yaml: contents) as? [String: Any]).map({ EarlierSettingNames.renamed($0) }) {
+            if let v = (yaml["inventory_backend"] ?? yaml["inventoryBackend"]) as? String, !v.isEmpty { config.inventoryBackend = v }
+            applyLedgineNames(yaml, into: &config)
+        }
         return config
     }
 
-    /// Ledgine's settings under their own names, or the earlier `cellarum_` ones.
+    /// Ledgine's settings, in the snake_case or camelCase form.
     private static func applyLedgineNames(_ yaml: [String: Any], into config: inout FleetMateConfig) {
         func text(_ keys: String...) -> String? {
             keys.lazy.compactMap { yaml[$0] as? String }.first { !$0.isEmpty }
         }
-        if let v = text("ledgine_url", "ledgineUrl", "cellarum_url", "cellarumUrl") { config.cellarumUrl = v }
+        if let v = text("ledgine_url", "ledgineUrl") { config.ledgineUrl = v }
         if let v = text("ledgine_web_url", "ledgineWebUrl") { config.ledgineWebUrl = v }
-        if let v = text("ledgine_oidc_audience", "ledgineOidcAudience", "cellarum_oidc_audience", "cellarumOidcAudience") {
-            config.cellarumOidcAudience = v
-        }
-        if let v = text("ledgine_api_key", "cellarum_api_key") { config.cellarumApiKey = v }
+        if let v = text("ledgine_oidc_audience", "ledgineOidcAudience") { config.ledgineOidcAudience = v }
+        if let v = text("ledgine_api_key", "ledgineApiKey") { config.ledgineApiKey = v }
     }
 
     /// Fallback dictionary-based config loader for nested sections (tasks, secureShell, etc.)
     /// Handles both camelCase YAML keys and the proper Codable snake_case keys.
     static func loadConfigDictionary(path: String, into config: inout FleetMateConfig) {
         guard let contents = try? String(contentsOfFile: path, encoding: .utf8),
-              let yaml = try? Yams.load(yaml: contents) as? [String: Any] else { return }
+              let yaml = (try? Yams.load(yaml: contents) as? [String: Any]).map({ EarlierSettingNames.renamed($0) }) else { return }
 
         // Apple School / Business Manager credentials in Key Vault
         if let v = (yaml["apple_org_key_vault"] ?? yaml["appleOrgKeyVault"]) as? String { config.appleOrgKeyVault = v }
@@ -720,7 +720,8 @@ public struct FleetMateConfig: Codable {
         apply(credentials: managed, into: &config)
     }
 
-    static func apply(credentials creds: [String: String], into config: inout FleetMateConfig) {
+    static func apply(credentials: [String: String], into config: inout FleetMateConfig) {
+        let creds = EarlierSettingNames.renamed(credentials)
         func get(_ key: String) -> String? { creds[key] }
         func getInt(_ key: String) -> Int? { creds[key].flatMap(Int.init) }
 
@@ -744,10 +745,10 @@ public struct FleetMateConfig: Codable {
         }
         if let v = get("snipeOidcAudience")  { config.snipeOidcAudience = v }
         if let v = get("inventoryBackend"), !v.isEmpty { config.inventoryBackend = v }
-        if let v = get("ledgineUrl") ?? get("cellarumUrl"), !v.isEmpty { config.cellarumUrl = v }
+        if let v = get("ledgineUrl"), !v.isEmpty { config.ledgineUrl = v }
         if let v = get("ledgineWebUrl"), !v.isEmpty { config.ledgineWebUrl = v }
-        if let v = get("ledgineOidcAudience") ?? get("cellarumOidcAudience"), !v.isEmpty { config.cellarumOidcAudience = v }
-        if let v = get("ledgineApiKey") ?? get("cellarumApiKey"), !v.isEmpty { config.cellarumApiKey = v }
+        if let v = get("ledgineOidcAudience"), !v.isEmpty { config.ledgineOidcAudience = v }
+        if let v = get("ledgineApiKey"), !v.isEmpty { config.ledgineApiKey = v }
         if let v = get("graphClientId")      { config.graphClientId = v }
         if let v = get("graphClientSecret")  { config.graphClientSecret = v }
         if let v = get("devicesGraphId")     { config.devicesGraphId = v }
@@ -810,7 +811,7 @@ public struct FleetMateConfig: Codable {
     }
 
     private static func loadEnvironmentVariables(into config: inout FleetMateConfig) {
-        let env = ProcessInfo.processInfo.environment
+        let env = EarlierSettingNames.renamed(ProcessInfo.processInfo.environment)
 
         // ReportMate
         if let v = env["REPORTMATE_URL"] { config.reportMateUrl = v }
@@ -830,9 +831,9 @@ public struct FleetMateConfig: Codable {
         if let v = env["SNIPE_URL"] { config.snipeUrl = v }
         if let v = env["SNIPE_API_KEY"] { config.snipeApiKey = v }
         if let v = env["FLEETMATE_INVENTORY_BACKEND"], !v.isEmpty { config.inventoryBackend = v }
-        if let v = env["LEDGINE_API_URL"] ?? env["CELLARUM_API_URL"], !v.isEmpty { config.cellarumUrl = v }
+        if let v = env["LEDGINE_API_URL"], !v.isEmpty { config.ledgineUrl = v }
         if let v = env["LEDGINE_WEB_URL"], !v.isEmpty { config.ledgineWebUrl = v }
-        if let v = env["LEDGINE_API_KEY"] ?? env["CELLARUM_API_KEY"], !v.isEmpty { config.cellarumApiKey = v }
+        if let v = env["LEDGINE_API_KEY"], !v.isEmpty { config.ledgineApiKey = v }
 
         // Microsoft Graph
         if let v = env["GRAPH_TENANT_ID"] { config.graphTenantId = v }
@@ -929,8 +930,8 @@ public struct FleetMateConfig: Codable {
     /// Ledgine is reachable: a URL and the operator's Entra audience (or a
     /// scoped key). The audience reuses the operator's own sign-in.
     public var isLedgineConfigured: Bool {
-        guard (cellarumUrl ?? "").trimmingCharacters(in: .whitespaces).isEmpty == false else { return false }
-        return (cellarumOidcAudience ?? "").isEmpty == false || (cellarumApiKey ?? "").isEmpty == false
+        guard (ledgineUrl ?? "").trimmingCharacters(in: .whitespaces).isEmpty == false else { return false }
+        return (ledgineOidcAudience ?? "").isEmpty == false || (ledgineApiKey ?? "").isEmpty == false
     }
 
     /// The selected inventory backend is configured.
@@ -1125,7 +1126,7 @@ public struct FleetMateConfig: Codable {
         set("teamsDefaultChannels", config.teamsDefaultChannels)
         set("snipeUrl", config.snipeUrl)
         set("snipeApiKey", config.snipeApiKey)
-        set("cellarumApiKey", config.cellarumApiKey)
+        set("ledgineApiKey", config.ledgineApiKey)
         set("graphTenantId", config.graphTenantId)
         set("graphClientId", config.graphClientId)
         set("graphClientSecret", config.graphClientSecret)

@@ -3,7 +3,7 @@ import FleetMateCore
 import Foundation
 
 /// Backend-neutral inventory operations: the same names reach Snipe-IT today
-/// and Ledgine (formerly Cellarum) after the switch, chosen by `inventory_backend`.
+/// and Ledgine after the switch, chosen by `inventory_backend`.
 struct InventoryCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "inventory",
@@ -49,7 +49,7 @@ struct InventoryArguments: ParsableArguments {
     @Option(help: "Ledgine domain to read or to hold an uploaded file, by its short name or ID; not needed when you have one")
     var domain: String?
 
-    @Option(help: "Use this backend for one call instead of the configured one: snipe, or ledgine (also cellarum)")
+    @Option(help: "Use this backend for one call instead of the configured one: snipe or ledgine")
     var backend: String?
 
     @Option(help: "Path relative to /api/v1 (for the api operation)")
@@ -68,10 +68,10 @@ struct InventoryArguments: ParsableArguments {
         let group: String
         let name: String
         let snipe: (method: String, path: String)?
-        let cellarum: (method: String, path: String)?
+        let ledgine: (method: String, path: String)?
 
         func route(for backend: InventoryBackend) -> (method: String, path: String)? {
-            backend == .snipe ? snipe : cellarum
+            backend == .snipe ? snipe : ledgine
         }
     }
 
@@ -82,28 +82,28 @@ struct InventoryArguments: ParsableArguments {
             guard value != "-", let space = value.firstIndex(of: " ") else { return nil }
             return (String(value[..<space]), String(value[value.index(after: space)...]))
         }
-        return Route(group: fields[0], name: fields[1], snipe: parse(fields[2]), cellarum: parse(fields[3]))
+        return Route(group: fields[0], name: fields[1], snipe: parse(fields[2]), ledgine: parse(fields[3]))
     }
 
     static func help() -> String {
-        var lines = ["Operations (S = Snipe-IT, C = Ledgine):"]
+        var lines = ["Operations (S = Snipe-IT, L = Ledgine):"]
         var lastGroup = ""
         for route in routes {
             if route.group != lastGroup {
                 lines.append("  \(route.group)")
                 lastGroup = route.group
             }
-            let marks = (route.snipe != nil ? "S" : " ") + (route.cellarum != nil ? "C" : " ")
+            let marks = (route.snipe != nil ? "S" : " ") + (route.ledgine != nil ? "L" : " ")
             lines.append("    [\(marks)] \(route.name)")
         }
         lines.append("  files")
-        lines.append("    [SC] upload")
+        lines.append("    [SL] upload")
         lines.append("  buyouts")
-        lines.append("    [SC] attach (files the document on the buyout's asset)")
+        lines.append("    [SL] attach (files the document on the buyout's asset)")
         lines.append("")
         lines.append("Also: backend (which system is active), operations [--json] (routes on the active backend),")
         lines.append("and api --method M --api-path P for any endpoint outside the named operations.")
-        lines.append("Set inventory_backend: ledgine (or cellarum) to move every operation to Ledgine.")
+        lines.append("Set inventory_backend: ledgine to move every operation to Ledgine.")
         return lines.joined(separator: "\n")
     }
 
@@ -111,7 +111,7 @@ struct InventoryArguments: ParsableArguments {
         let config = try FleetMateConfig.load()
         let selected = try backend.map { name -> InventoryBackend in
             guard let value = InventoryBackend.parse(name) else {
-                throw ValidationError("--backend is snipe, or ledgine (also written cellarum).")
+                throw ValidationError("--backend is snipe or ledgine.")
             }
             return value
         } ?? InventoryBackend.configured(config)
@@ -158,7 +158,7 @@ struct InventoryArguments: ParsableArguments {
                 throw ValidationError("Unknown operation '\(group) \(name)'. See fleetmate inventory --help.")
             }
             guard let route = known.route(for: selected) else {
-                if selected == .cellarum, (group, name) == ("store", "shipment") {
+                if selected == .ledgine, (group, name) == ("store", "shipment") {
                     throw ValidationError("Ledgine records a shipment on the vendor's order. Use 'orders shipment' with the vendor_order_id that 'store order show' gives.")
                 }
                 throw ValidationError("\(selected.displayName) has no '\(group) \(name)'. Use the api operation, or see fleetmate inventory operations.")
@@ -177,7 +177,7 @@ struct InventoryArguments: ParsableArguments {
         }
         let items = try queryItems()
         path = try await LedgineRequest.fillDomain(path, query: items, name: domain, api)
-        let headers = selected == .cellarum && LedgineRequest.changesAVersion.contains("\(group) \(name)")
+        let headers = selected == .ledgine && LedgineRequest.changesAVersion.contains("\(group) \(name)")
             ? try await LedgineRequest.versionHeaders(path, api) : [:]
         let response = try await api.send(method, path: path, query: items, body: payload, headers: headers)
         try printResponse(response)
@@ -217,7 +217,7 @@ struct InventoryArguments: ParsableArguments {
         guard let names = inventoryRecordKinds[kind] else {
             throw ValidationError("--record is one of: \(inventoryRecordKinds.keys.sorted().joined(separator: ", ")).")
         }
-        let value = backend == .snipe ? names.snipe : names.cellarum
+        let value = backend == .snipe ? names.snipe : names.ledgine
         guard value != "-" else {
             throw ValidationError("\(backend.displayName) keeps no files on a \(kind).")
         }
@@ -264,14 +264,14 @@ struct InventoryArguments: ParsableArguments {
         guard let names = inventoryRecordKinds[kind] else {
             throw ValidationError("--record is one of: \(inventoryRecordKinds.keys.sorted().joined(separator: ", ")).")
         }
-        if api.backend == .cellarum {
-            guard names.cellarum != "-" else { throw ValidationError("Ledgine keeps no files on a \(kind).") }
+        if api.backend == .ledgine {
+            guard names.ledgine != "-" else { throw ValidationError("Ledgine keeps no files on a \(kind).") }
             if domain == nil && !["model", "supplier", "person"].contains(kind) {
                 throw ValidationError("Ledgine needs --domain for a file on a \(kind).")
             }
         }
         let response = try await api.upload(
-            file: URL(fileURLWithPath: path), snipeRecord: names.snipe, cellarumRecord: names.cellarum,
+            file: URL(fileURLWithPath: path), snipeRecord: names.snipe, ledgineRecord: names.ledgine,
             id: try required(id, "--id"), notes: notes, domain: try await holdingDomain(domain, api)
         )
         try printResponse(response)
@@ -299,11 +299,11 @@ struct InventoryArguments: ParsableArguments {
             throw ValidationError("Buyout \(id ?? "") has no asset to attach the file to.")
         }
         let holdingDomain = domain ?? text("domain_id")
-        if api.backend == .cellarum, holdingDomain == nil {
+        if api.backend == .ledgine, holdingDomain == nil {
             throw ValidationError("Ledgine needs --domain for a file on an asset.")
         }
         let response = try await api.upload(
-            file: URL(fileURLWithPath: path), snipeRecord: "hardware", cellarumRecord: "item",
+            file: URL(fileURLWithPath: path), snipeRecord: "hardware", ledgineRecord: "item",
             id: assetID, notes: notes, domain: try await self.holdingDomain(holdingDomain, api)
         )
         try printResponse(response)
@@ -311,7 +311,7 @@ struct InventoryArguments: ParsableArguments {
 
     /// The ID of the domain given for a file; Ledgine takes no short name there.
     private func holdingDomain(_ name: String?, _ api: InventoryApi) async throws -> String? {
-        guard api.backend == .cellarum, let name else { return name }
+        guard api.backend == .ledgine, let name else { return name }
         return try await LedgineRequest.domainId(name, api)
     }
 
@@ -338,9 +338,9 @@ struct InventoryArguments: ParsableArguments {
     }
 
     private func printBackend(_ backend: InventoryBackend, config: FleetMateConfig) throws {
-        let url = backend == .snipe ? config.snipeUrl : config.cellarumUrl
-        let audience = backend == .snipe ? config.snipeOidcAudience : config.cellarumOidcAudience
-        let key = backend == .snipe ? config.snipeApiKey : config.cellarumApiKey
+        let url = backend == .snipe ? config.snipeUrl : config.ledgineUrl
+        let audience = backend == .snipe ? config.snipeOidcAudience : config.ledgineOidcAudience
+        let key = backend == .snipe ? config.snipeApiKey : config.ledgineApiKey
         let auth = (audience ?? "").isEmpty == false ? "entra" : ((key ?? "").isEmpty == false ? "api-key" : "none")
         if json {
             let object: [String: Any] = ["backend": backend.rawValue, "url": url ?? NSNull(), "auth": auth]

@@ -1,6 +1,6 @@
 // One operation name, one route per inventory backend.
 //
-//   group|operation|snipe route|cellarum route
+//   group|operation|snipe route|ledgine route
 //
 // A route is METHOD path, relative to the backend's /api/v1 root, or `-` when
 // that backend has no counterpart. {id} is --id, {resource} is --resource and
@@ -163,7 +163,7 @@ activity|list|GET reports/activity|GET events
 """
 
 // --record kinds, translated to each backend's path segment or record_kind.
-let inventoryRecordKinds: [String: (snipe: String, cellarum: String)] = [
+let inventoryRecordKinds: [String: (snipe: String, ledgine: String)] = [
     "asset": ("hardware", "item"),
     "person": ("users", "person"),
     "license": ("licenses", "license"),

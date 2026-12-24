@@ -367,7 +367,7 @@ struct ValidateSubcommand: AsyncParsableCommand {
                 await validateReportMate(config: config)
             case "snipe":
                 await validateSnipe(config: config)
-            case "ledgine", "cellarum":
+            case "ledgine":
                 await validateLedgine(config: config)
             case "graph":
                 await validateGraph(config: config)

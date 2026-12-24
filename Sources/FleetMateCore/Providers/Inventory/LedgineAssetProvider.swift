@@ -156,11 +156,11 @@ public actor LedgineAssetProvider: AssetProvider {
 
 public enum InventoryAssetProviders {
     /// The asset provider for the selected inventory backend: Snipe-IT by
-    /// default, Ledgine when `inventory_backend` is ledgine or cellarum.
+    /// default, Ledgine when `inventory_backend` is ledgine.
     public static func make(config: FleetMateConfig, ledgineTransport: InventoryTransport? = nil) -> AnyAssetProvider {
         switch config.selectedInventoryBackend {
         case .snipe: return AnyAssetProvider(SnipeAssetProvider(config: config))
-        case .cellarum: return AnyAssetProvider(LedgineAssetProvider(config: config, transport: ledgineTransport))
+        case .ledgine: return AnyAssetProvider(LedgineAssetProvider(config: config, transport: ledgineTransport))
         }
     }
 }

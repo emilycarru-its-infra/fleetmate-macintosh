@@ -4,26 +4,25 @@ import Foundation
 ///
 /// Snipe-IT (the fork) is the system of record until Ledgine replaces it.
 /// Switching is one setting, `inventory_backend`; the operation names the CLI
-/// and agents use stay the same on either side. Ledgine was called Cellarum,
-/// so `cellarum` stays the stored value and `ledgine` is accepted for it.
+/// and agents use stay the same on either side.
 public enum InventoryBackend: String, CaseIterable, Sendable {
     case snipe
-    case cellarum
+    case ledgine
 
     public var displayName: String {
         switch self {
         case .snipe: return "Snipe-IT"
-        case .cellarum: return "Ledgine"
+        case .ledgine: return "Ledgine"
         }
     }
 
     /// Reads a setting or option value: `snipe` (also `snipe-it`, `snipeit`
-    /// or nothing) or `cellarum` (also `ledgine`). Nil for anything else.
+    /// or nothing) or `ledgine`. Nil for anything else.
     public static func parse(_ value: String?) -> InventoryBackend? {
         let raw = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch raw {
         case "", "snipe", "snipe-it", "snipeit": return .snipe
-        case "cellarum", "ledgine": return .cellarum
+        case "ledgine": return .ledgine
         default: return nil
         }
     }
@@ -48,7 +47,7 @@ public enum InventoryApiError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unknownBackend(let name):
-            return "Unknown inventory_backend '\(name)'. Use snipe, or ledgine (also written cellarum)."
+            return "Unknown inventory_backend '\(name)'. Use snipe or ledgine."
         case .notConfigured(let backend, let detail):
             return "\(backend.displayName) is not configured: \(detail)"
         case .invalidPath(let path):
@@ -90,10 +89,10 @@ public final class InventoryApi: InventoryTransport, @unchecked Sendable {
             base = config.snipeUrl
             audience = config.snipeOidcAudience
             apiKey = config.snipeApiKey
-        case .cellarum:
-            base = config.cellarumUrl
-            audience = config.cellarumOidcAudience
-            apiKey = config.cellarumApiKey
+        case .ledgine:
+            base = config.ledgineUrl
+            audience = config.ledgineOidcAudience
+            apiKey = config.ledgineApiKey
         }
         guard var url = base?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else {
             throw InventoryApiError.notConfigured(selected, "set \(selected == .snipe ? "snipe_url" : "ledgine_url").")
@@ -182,7 +181,7 @@ public final class InventoryApi: InventoryTransport, @unchecked Sendable {
         } else if let apiKey {
             switch backend {
             case .snipe: request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-            case .cellarum: request.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
+            case .ledgine: request.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
             }
         }
 
@@ -204,10 +203,10 @@ public final class InventoryApi: InventoryTransport, @unchecked Sendable {
     }
 
     /// Attach a file to a record. Snipe-IT takes a multipart upload on the
-    /// record; Cellarum takes base64 bytes on /attachments and needs the
+    /// record; Ledgine takes base64 bytes on /attachments and needs the
     /// holding domain.
     public func upload(
-        file: URL, snipeRecord: String, cellarumRecord: String, id: String,
+        file: URL, snipeRecord: String, ledgineRecord: String, id: String,
         notes: String?, domain: String?
     ) async throws -> Response {
         let bytes = try Data(contentsOf: file)
@@ -227,9 +226,9 @@ public final class InventoryApi: InventoryTransport, @unchecked Sendable {
             body.append(Data("\r\n--\(boundary)--\r\n".utf8))
             return try await send("POST", path: "\(snipeRecord)/\(Self.escape(id))/files",
                                   body: body, contentType: "multipart/form-data; boundary=\(boundary)")
-        case .cellarum:
+        case .ledgine:
             var fields: [String: Any] = [
-                "record_kind": cellarumRecord, "record_id": id, "filename": name,
+                "record_kind": ledgineRecord, "record_id": id, "filename": name,
                 "media_type": mediaType, "content_base64": bytes.base64EncodedString(),
             ]
             if let domain { fields["domain_id"] = domain }

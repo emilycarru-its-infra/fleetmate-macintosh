@@ -170,7 +170,7 @@ public enum InventoryAssetSources {
         switch config.selectedInventoryBackend {
         case .snipe:
             return snipe ?? SnipeService(config: config)
-        case .cellarum:
+        case .ledgine:
             return LedgineInventoryService(config: config, transport: ledgineTransport)
         }
     }

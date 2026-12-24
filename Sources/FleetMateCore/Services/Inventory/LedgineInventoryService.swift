@@ -8,7 +8,7 @@ import Foundation
 /// scoped key when no audience is set. No other secret is involved, and
 /// nothing here talks to Snipe-IT.
 public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sendable {
-    public let backend: InventoryBackend = .cellarum
+    public let backend: InventoryBackend = .ledgine
     public let capabilities: InventoryCapabilities = .ledgine
     /// Ledgine lists at most this many rows a page.
     static let pageSize = 500
@@ -24,7 +24,7 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
             setupProblem = nil
         } else {
             do {
-                self.transport = try InventoryApi(config: config, backend: .cellarum)
+                self.transport = try InventoryApi(config: config, backend: .ledgine)
                 setupProblem = nil
             } catch {
                 self.transport = nil
@@ -293,7 +293,7 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
 
     private func ready() throws -> InventoryTransport {
         guard let transport else {
-            throw InventoryApiError.notConfigured(.cellarum, setupProblem ?? "set ledgine_url and ledgine_oidc_audience.")
+            throw InventoryApiError.notConfigured(.ledgine, setupProblem ?? "set ledgine_url and ledgine_oidc_audience.")
         }
         return transport
     }

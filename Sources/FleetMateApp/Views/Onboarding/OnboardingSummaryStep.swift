@@ -126,8 +126,8 @@ struct OnboardingSummaryStep: View {
     /// Ledgine comes from the managed settings and signs in as the operator,
     /// so there is nothing to enter, only what will be used.
     private var ledgineSummaryRows: [(String, String)] {
-        var rows: [(String, String)] = [("URL", appState.config.cellarumUrl ?? "Not set in the managed settings")]
-        rows.append(("Auth", (appState.config.cellarumOidcAudience ?? "").isEmpty ? "Scoped API key" : "Your sign-in (OIDC)"))
+        var rows: [(String, String)] = [("URL", appState.config.ledgineUrl ?? "Not set in the managed settings")]
+        rows.append(("Auth", (appState.config.ledgineOidcAudience ?? "").isEmpty ? "Scoped API key" : "Your sign-in (OIDC)"))
         return rows
     }
 

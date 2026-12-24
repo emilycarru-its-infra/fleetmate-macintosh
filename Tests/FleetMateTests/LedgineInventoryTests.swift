@@ -414,11 +414,12 @@ final class LedgineInventoryTests: XCTestCase {
         ["id": id, "name": name, "path": path]
     }
 
-    private static func target(number: Int, serial: String?, stage: String? = "in_use", at locationId: String = roomId) -> [String: Any] {
+    private static func target(number: Int, serial: String?, stage: String? = "in_use", group: String? = nil, at locationId: String = roomId) -> [String: Any] {
         var row = item(number: number, serial: serial)
         row["location"] = ["id": locationId, "name": "Room 101", "path": "Campus / Room 101"]
         var status = row["status"] as! [String: Any]
         status["stage"] = stage
+        status["group"] = group
         row["status"] = status
         return row
     }
@@ -569,6 +570,18 @@ final class LedgineInventoryTests: XCTestCase {
         XCTAssertEqual(found?.serials, ["SERIAL-0001", "SERIAL-0006"])
         XCTAssertEqual(found?.leftOutRetired, 4)
         XCTAssertEqual(found?.leftOutChildLocations, 0, "Without a location nothing is left out for place")
+    }
+
+    func testWipeTargetsLeaveOutStoredItems() async throws {
+        let fake = wipeFake(models: [["id": Self.modelId, "name": "Example Book 14"]], items: [
+            Self.target(number: 1, serial: "SERIAL-0001", stage: "in_stock", group: "Active"),
+            Self.target(number: 2, serial: "SERIAL-0002", stage: "in_stock", group: "Storage"),
+            Self.target(number: 3, serial: "SERIAL-0003", stage: "in_stock", group: "Archived"),
+        ])
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let found = targets(try await source.targetSerials(location: nil, model: "Example Book 14"))
+        XCTAssertEqual(found?.serials, ["SERIAL-0001"])
+        XCTAssertEqual(found?.leftOutRetired, 2)
     }
 
     func testWipeTargetsReturnNothingWhenAnItemsPageFails() async throws {

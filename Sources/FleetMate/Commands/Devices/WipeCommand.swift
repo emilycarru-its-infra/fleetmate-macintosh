@@ -289,7 +289,7 @@ struct WipeCommand: AsyncParsableCommand {
                       + "\(found.leftOutChildLocations) in its child locations left out)")
             }
             if found.leftOutRetired > 0 {
-                print("\(found.leftOutRetired) retired, disposed or lost item(s) left out".yellow)
+                print("\(found.leftOutRetired) retired, stored, disposed or lost item(s) left out".yellow)
             }
             if found.skippedWithoutSerial > 0 {
                 print("\(found.skippedWithoutSerial) asset(s) skipped — no serial recorded in \(name)".yellow)

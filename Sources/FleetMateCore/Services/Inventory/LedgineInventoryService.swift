@@ -131,8 +131,10 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
                     continue
                 }
             }
-            let stage = LedgineAssetMapping.string((item["status"] as? [String: Any])?["stage"])
-            guard let stage, !Self.endOfLifeStages.contains(stage) else {
+            let status = item["status"] as? [String: Any]
+            let group = LedgineAssetMapping.string(status?["group"]) ?? ""
+            guard let stage = LedgineAssetMapping.string(status?["stage"]),
+                  !Self.endOfLifeStages.contains(stage), !Self.archivedGroups.contains(group) else {
                 targets.leftOutRetired += 1
                 continue
             }
@@ -147,6 +149,9 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
 
     /// Stages whose items are never wipe targets.
     static let endOfLifeStages: Set<String> = ["retired", "disposed", "lost"]
+    /// Status groups whose items are never wipe targets either: an item put in
+    /// storage has an in-stock stage, though it has left service.
+    static let archivedGroups: Set<String> = ["Archived", "Storage"]
 
     private enum Match {
         case one([String: Any])

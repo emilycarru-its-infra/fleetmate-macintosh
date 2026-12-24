@@ -26,7 +26,7 @@ public struct InventoryTargets: Equatable, Sendable {
     public var serials: [String]
     /// Selected assets with no serial recorded, which cannot be targeted.
     public var skippedWithoutSerial: Int
-    /// Retired, disposed or lost items (or items with no stage), left out.
+    /// Retired, stored, disposed or lost items (or items with no stage), left out.
     public var leftOutRetired: Int
     /// Items in child locations of the matched one, left out: Ledgine targets
     /// only devices recorded at exactly the matched location.

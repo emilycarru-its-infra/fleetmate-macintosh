@@ -99,8 +99,9 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
     /// - Ledgine's location filter includes child locations. Only items
     ///   recorded at exactly the matched location are kept; the rest are
     ///   counted as left out.
-    /// - Retired, disposed and lost items, and items with no stage, are left
-    ///   out and counted.
+    /// - Only items in a stage of a device in service are kept. Retired,
+    ///   disposed and lost items, items with no stage or one FleetMate does
+    ///   not know, and stored or archived ones are left out and counted.
     /// - Every list is read to the end; an error on any page throws, so a
     ///   partial selection is never returned.
     public func targetSerials(location: String?, model: String?) async throws -> InventoryTargetLookup {
@@ -147,7 +148,7 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
             let status = item["status"] as? [String: Any]
             let group = LedgineAssetMapping.string(status?["group"]) ?? ""
             guard let stage = LedgineAssetMapping.string(status?["stage"]),
-                  !Self.endOfLifeStages.contains(stage), !Self.archivedGroups.contains(group) else {
+                  Self.inServiceStages.contains(stage), !Self.archivedGroups.contains(group.lowercased()) else {
                 targets.leftOutRetired += 1
                 continue
             }
@@ -160,11 +161,13 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
         return .targets(targets)
     }
 
-    /// Stages whose items are never wipe targets.
-    static let endOfLifeStages: Set<String> = ["retired", "disposed", "lost"]
-    /// Status groups whose items are never wipe targets either: an item put in
-    /// storage has an in-stock stage, though it has left service.
-    static let archivedGroups: Set<String> = ["Archived", "Storage"]
+    /// The only stages whose items a wipe may select. A stage added to Ledgine
+    /// later is left out until it is listed here.
+    static let inServiceStages: Set<String> = ["ordered", "in_stock", "in_use", "in_repair"]
+    /// Status groups whose items are never wipe targets, whatever their stage:
+    /// an item in storage can have an in-stock stage though it has left
+    /// service. A group is typed by hand, so its case does not matter.
+    static let archivedGroups: Set<String> = ["archived", "storage"]
 
     private enum Match {
         case one([String: Any])

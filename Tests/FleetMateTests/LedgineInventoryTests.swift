@@ -670,16 +670,18 @@ final class LedgineInventoryTests: XCTestCase {
         XCTAssertEqual(found?.leftOutChildLocations, 0, "Without a location nothing is left out for place")
     }
 
-    func testWipeTargetsLeaveOutStoredItems() async throws {
+    func testWipeTargetsLeaveOutStoredItemsAndStagesItDoesNotKnow() async throws {
         let fake = wipeFake(models: [["id": Self.modelId, "name": "Example Book 14"]], items: [
             Self.target(number: 1, serial: "SERIAL-0001", stage: "in_stock", group: "Active"),
             Self.target(number: 2, serial: "SERIAL-0002", stage: "in_stock", group: "Storage"),
             Self.target(number: 3, serial: "SERIAL-0003", stage: "in_stock", group: "Archived"),
+            Self.target(number: 4, serial: "SERIAL-0004", stage: "in_stock", group: "storage"),
+            Self.target(number: 5, serial: "SERIAL-0005", stage: "a_later_stage", group: "Active"),
         ])
         let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
         let found = targets(try await source.targetSerials(location: nil, model: "Example Book 14"))
         XCTAssertEqual(found?.serials, ["SERIAL-0001"])
-        XCTAssertEqual(found?.leftOutRetired, 2)
+        XCTAssertEqual(found?.leftOutRetired, 4)
     }
 
     func testWipeTargetsReturnNothingWhenAnItemsPageFails() async throws {

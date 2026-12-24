@@ -122,8 +122,9 @@ enum FirstOf {
     }
 }
 
-public enum AzTokenError: Error, CustomStringConvertible {
+public enum AzTokenError: LocalizedError, CustomStringConvertible {
     case acquisitionFailed(String, String)
+    public var errorDescription: String? { description }
     public var description: String {
         switch self {
         case .acquisitionFailed(let resource, let msg):

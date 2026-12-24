@@ -14,6 +14,11 @@ final class AssetsLoadFailureTests: XCTestCase {
         XCTAssertEqual(AssetsLoadFailure.headline(reason), "Sign-in failed")
     }
 
+    func testATokenErrorShownAsItIsSaysWhatToDo() {
+        let error: Error = AzTokenError.acquisitionFailed("api://ledgine", "Please run 'az login' to setup account.")
+        XCTAssertTrue(error.localizedDescription.contains("az login"), error.localizedDescription)
+    }
+
     func testARefusedRequestIsASignInFailure() {
         XCTAssertEqual(AssetsLoadFailure.headline("Response status code was unacceptable: 401."), "Sign-in failed")
         XCTAssertEqual(AssetsLoadFailure.headline("Response status code was unacceptable: 403."), "Sign-in failed")

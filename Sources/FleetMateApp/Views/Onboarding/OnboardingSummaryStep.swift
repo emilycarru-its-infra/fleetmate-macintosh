@@ -86,7 +86,9 @@ struct OnboardingSummaryStep: View {
                                         Text(result.message)
                                             .appFont(.caption)
                                             .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                            .lineLimit(3)
+                                            .multilineTextAlignment(.trailing)
+                                            .help(result.message)
                                     }
                                 }
                             }

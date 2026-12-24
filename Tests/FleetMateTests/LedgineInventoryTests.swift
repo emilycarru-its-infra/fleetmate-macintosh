@@ -170,7 +170,11 @@ final class LedgineInventoryTests: XCTestCase {
         XCTAssertFalse(source is SnipeService)
         XCTAssertEqual(source.backend, .cellarum)
         XCTAssertEqual(source.capabilities, .ledgine)
-        XCTAssertNil(source.webUrl(forAssetId: 1042))
+        XCTAssertNil(source.webUrl(forAssetId: 1042), "No web address is configured, so no link is guessed")
+        var linked = config
+        linked.cellarumWebUrl = "https://assets.example.com/"
+        XCTAssertEqual(InventoryAssetSources.make(config: linked, ledgineTransport: fake).webUrl(forAssetId: 1042)?.absoluteString,
+                       "https://assets.example.com/lookup?q=1042")
 
         let provider = InventoryAssetProviders.make(config: config, ledgineTransport: fake)
         let providerId = await provider.providerId
@@ -206,6 +210,93 @@ final class LedgineInventoryTests: XCTestCase {
     }
 
     // MARK: Ledgine source
+
+    private static func editable(openLoan: Bool = true) -> [String: Any] {
+        var item = item(number: 1042)
+        item["domain_id"] = "44444444-4444-4444-4444-444444444444"
+        item["class_id"] = "22222222-2222-2222-2222-222222222222"
+        if openLoan { item["open_loan"] = ["id": "88888888-8888-8888-8888-888888888888", "checked_out_at": "2026-01-05T12:30:00Z"] }
+        return item
+    }
+
+    private static func body(_ call: FakeTransport.Call?) -> [String: String] {
+        call?.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
+    }
+
+    func testStatusesAreTheItemsDomainsAndAChangeCarriesItsVersion() async throws {
+        let fake = FakeTransport()
+        fake.answer = { call in
+            switch (call.method, call.path) {
+            case ("GET", "statuses"): return Self.json([["id": "status-a", "name": "Deployed"], ["id": "status-b", "name": "Storage"]])
+            default: return Self.json(Self.editable(), etag: "W/\"7\"")
+            }
+        }
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let statuses = try await source.statuses(forAssetId: 1042)
+        XCTAssertEqual(statuses.map(\.name), ["Deployed", "Storage"])
+        XCTAssertEqual(fake.calls.last?.query["domain"], ["44444444-4444-4444-4444-444444444444"])
+
+        let message = try await source.changeStatus(assetId: 1042, statusId: "status-b")
+        XCTAssertNil(message)
+        XCTAssertEqual(fake.calls.last?.method, "PATCH")
+        XCTAssertEqual(fake.calls.last?.path, "items/1042")
+        XCTAssertEqual(fake.calls.last?.headers["If-Match"], "W/\"7\"")
+        XCTAssertEqual(Self.body(fake.calls.last), ["status_id": "status-b"])
+    }
+
+    func testHandingADeviceOverChecksItInFirstOnlyWhenItIsOut() async throws {
+        let shown = try XCTUnwrap(LedgineAssetMapping.asset(from: Self.editable()))
+        let person = InventoryPerson(id: "99999999-9999-9999-9999-999999999999", name: "Another Example")
+        for out in [true, false] {
+            let fake = FakeTransport()
+            fake.answer = { _ in Self.json(Self.editable(openLoan: out)) }
+            let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+            let message = try await source.reallocate(asset: shown, to: person, note: "Handed over")
+            XCTAssertNil(message)
+            let posts = fake.calls.filter { $0.method == "POST" }
+            XCTAssertEqual(posts.map(\.path), out ? ["items/1042/checkin", "items/1042/checkout"] : ["items/1042/checkout"])
+            XCTAssertEqual(Self.body(posts.last), ["person_id": person.id, "note": "Handed over"])
+        }
+    }
+
+    func testAFailedCheckInStopsTheHandOver() async throws {
+        let shown = try XCTUnwrap(LedgineAssetMapping.asset(from: Self.editable()))
+        let fake = FakeTransport()
+        fake.answer = { call in
+            call.method == "GET" ? Self.json(Self.editable()) : InventoryApi.Response(status: 403, data: Data())
+        }
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let message = try await source.reallocate(asset: shown, to: InventoryPerson(id: "p", name: "Example"), note: "")
+        XCTAssertTrue(message?.hasPrefix("Check-in failed") == true)
+        XCTAssertEqual(fake.calls.map(\.path), ["items/1042", "items/1042/checkin"])
+    }
+
+    func testListChoicesComeFromTheClassAndTheDomain() async throws {
+        let fake = FakeTransport()
+        fake.answer = { call in
+            if call.path.hasPrefix("classes/") {
+                return Self.json(["fields": [["key": "ownership", "label": "Ownership", "type": "select", "options": ["Owned", "Leased"]],
+                                             ["key": "imei2", "label": "IMEI 2", "type": "text"]]])
+            }
+            if call.path.hasPrefix("domains/") {
+                return Self.json(["config": ["item_values": ["usage": ["Assigned", "Shared"], "area": []]]])
+            }
+            return Self.json(Self.editable())
+        }
+        let source = LedgineInventoryService(config: ledgineConfig(), transport: fake)
+        let options = try await source.fieldOptions(forAssetId: 1042)
+        XCTAssertEqual(options, ["attributes.ownership": ["Owned", "Leased"], "usage": ["Assigned", "Shared"], "lease_usage": ["Assigned", "Shared"]])
+        XCTAssertTrue(options.keys.allSatisfy(LedgineAssetMapping.canEdit(field:)), "Every list offered can be written")
+    }
+
+    func testPeopleAreSearchedAmongThoseStillActive() async throws {
+        let fake = FakeTransport()
+        fake.answer = { _ in Self.json([["id": "p1", "name": "Example Person", "username": "eperson", "department": "Library"]]) }
+        let people = try await LedgineInventoryService(config: ledgineConfig(), transport: fake).searchPeople("example")
+        XCTAssertEqual(people, [InventoryPerson(id: "p1", name: "Example Person", username: "eperson", department: "Library")])
+        XCTAssertEqual(fake.calls.last?.path, "people")
+        XCTAssertEqual(fake.calls.last?.query["active"], ["true"])
+    }
 
     func testAllAssetsReadsEveryPage() async throws {
         let fake = FakeTransport()
@@ -716,7 +807,8 @@ final class LedgineInventoryTests: XCTestCase {
     func testAgentContextUsesTheInventoryCommandOnLedgine() throws {
         let asset = try XCTUnwrap(LedgineAssetMapping.asset(from: Self.item(number: 1042)))
         let context = AgentContext.asset(asset, webBase: "https://inventory.example.com", backend: .cellarum)
-        XCTAssertNil(context.url)
+        XCTAssertEqual(context.url, "https://inventory.example.com/lookup?q=1042")
+        XCTAssertNil(AgentContext.asset(asset, webBase: nil, backend: .cellarum).url)
         XCTAssertEqual(context.source, "Ledgine")
         XCTAssertTrue(context.markdown.contains("fleetmate inventory assets find-tag --id LT-0001"))
         XCTAssertFalse(context.markdown.contains("fleetmate snipe"))

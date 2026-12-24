@@ -15,8 +15,10 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
 
     private let transport: InventoryTransport?
     private let setupProblem: String?
+    private let webBase: String
 
     public init(config: FleetMateConfig, transport: InventoryTransport? = nil) {
+        webBase = Self.webBase(config)
         if let transport {
             self.transport = transport
             setupProblem = nil
@@ -33,9 +35,20 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
 
     public var isConfigured: Bool { transport != nil }
 
-    /// No link: FleetMate knows Ledgine's API root, not where its web app is
-    /// served, so it offers no "Open in" button rather than guess one.
-    public func webUrl(forAssetId id: Int) -> URL? { nil }
+    /// Ledgine's web lookup, which opens the item with this number. The web app
+    /// is not always served beside the API, so the link needs
+    /// `cellarum_web_url`; without it there is no "Open in" button rather than
+    /// a guessed address.
+    public func webUrl(forAssetId id: Int) -> URL? {
+        Self.webUrl(base: webBase, assetId: id)
+    }
+
+    public static func webUrl(base: String?, assetId: Int) -> URL? {
+        let trimmed = (base ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        return trimmed.isEmpty ? nil : URL(string: "\(trimmed)/lookup?q=\(assetId)")
+    }
+
+    private static func webBase(_ config: FleetMateConfig) -> String { config.cellarumWebUrl ?? "" }
 
     // MARK: Reads
 
@@ -198,6 +211,10 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
         guard let body = LedgineAssetMapping.patchBody(field: field, value: value) else {
             return "This field cannot be edited from FleetMate on Ledgine."
         }
+        return try await patch(assetId: assetId, body: body)
+    }
+
+    private func patch(assetId: Int, body: [String: Any]) async throws -> String? {
         let transport = try ready()
         let current = try await transport.perform("GET", path: "items/\(assetId)", query: [], body: nil, headers: [:])
         guard let etag = current.etag, !etag.isEmpty else {
@@ -206,6 +223,69 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
         let data = try JSONSerialization.data(withJSONObject: body)
         _ = try await transport.perform("PATCH", path: "items/\(assetId)", query: [], body: data,
                                         headers: ["If-Match": etag, "Content-Type": "application/json"])
+        return nil
+    }
+
+    /// The statuses of the item's own domain: another domain's cannot be set on it.
+    public func statuses(forAssetId id: Int) async throws -> [InventoryStatus] {
+        guard let item = try await object("items/\(id)"),
+              let domain = LedgineAssetMapping.string(item["domain_id"]) else { return [] }
+        return try await list("statuses", query: [URLQueryItem(name: "domain", value: domain)]).compactMap { row in
+            guard let id = LedgineAssetMapping.string(row["id"]) else { return nil }
+            return InventoryStatus(id: id, name: LedgineAssetMapping.string(row["name"]) ?? "Unknown")
+        }
+    }
+
+    public func changeStatus(assetId: Int, statusId: String) async throws -> String? {
+        try await patch(assetId: assetId, body: ["status_id": statusId])
+    }
+
+    /// The select fields of the item's class, and the domain's own lists for
+    /// usage, catalog and area.
+    public func fieldOptions(forAssetId id: Int) async throws -> [String: [String]] {
+        guard let item = try await object("items/\(id)") else { return [:] }
+        var options: [String: [String]] = [:]
+        if let classId = LedgineAssetMapping.string(item["class_id"]), let itemClass = try await object("classes/\(classId)") {
+            options = LedgineAssetMapping.fieldOptions(classFields: itemClass["fields"])
+        }
+        if let domainId = LedgineAssetMapping.string(item["domain_id"]), let domain = try await object("domains/\(domainId)") {
+            options.merge(LedgineAssetMapping.fieldOptions(domainConfig: domain["config"])) { _, list in list }
+        }
+        return options
+    }
+
+    public func searchPeople(_ query: String) async throws -> [InventoryPerson] {
+        let rows = try await list("people", query: [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "active", value: "true"),
+            URLQueryItem(name: "limit", value: String(Self.pageSize)),
+        ])
+        return rows.compactMap { row in
+            guard let id = LedgineAssetMapping.string(row["id"]), let name = LedgineAssetMapping.string(row["name"]) else { return nil }
+            return InventoryPerson(id: id, name: name,
+                                   username: LedgineAssetMapping.string(row["username"]) ?? LedgineAssetMapping.string(row["email"]),
+                                   department: LedgineAssetMapping.string(row["department"]))
+        }
+    }
+
+    /// The item is read first: Ledgine checks in only an item with an open
+    /// loan, and the list may be older than the last checkout.
+    public func reallocate(asset: SnipeAsset, to person: InventoryPerson, note: String) async throws -> String? {
+        guard let item = try await object("items/\(asset.id)") else { return "Ledgine no longer has this item." }
+        let transport = try ready()
+        func send(_ step: String, _ body: [String: Any]) async throws {
+            _ = try await transport.perform("POST", path: "items/\(asset.id)/\(step)", query: [],
+                                            body: try JSONSerialization.data(withJSONObject: body),
+                                            headers: ["Content-Type": "application/json"])
+        }
+        if item["open_loan"] is [String: Any] {
+            do { try await send("checkin", ["note": note]) } catch {
+                return "Check-in failed: \(error.localizedDescription)"
+            }
+        }
+        do { try await send("checkout", ["person_id": person.id, "note": note]) } catch {
+            return "Checkout failed: \(error.localizedDescription)"
+        }
         return nil
     }
 

@@ -100,6 +100,8 @@ public struct FleetMateConfig: Codable {
     public var inventoryBackend: String?
     /// Cellarum deployment root (with or without `/api/v1`).
     public var cellarumUrl: String?
+    /// Where Ledgine's web app is served, for "Open in Ledgine" links.
+    public var cellarumWebUrl: String?
     /// Entra audience for a Cellarum bearer token minted off the operator's sign-in.
     public var cellarumOidcAudience: String?
     /// Scoped Cellarum API key, sent as X-API-Key when no audience is set.
@@ -272,6 +274,7 @@ public struct FleetMateConfig: Codable {
         case snipeOidcAudience = "snipe_oidc_audience"
         case inventoryBackend = "inventory_backend"
         case cellarumUrl = "cellarum_url"
+        case cellarumWebUrl = "cellarum_web_url"
         case cellarumOidcAudience = "cellarum_oidc_audience"
         case cellarumApiKey = "cellarum_api_key"
         case graphTenantId = "graph_tenant_id"
@@ -390,6 +393,7 @@ public struct FleetMateConfig: Codable {
         snipeOidcAudience = nil
         inventoryBackend = nil
         cellarumUrl = nil
+        cellarumWebUrl = nil
         cellarumOidcAudience = nil
         cellarumApiKey = nil
         teamsApiUrl = nil
@@ -443,6 +447,7 @@ public struct FleetMateConfig: Codable {
         if let v = str("snipe_oidc_audience"), !v.isEmpty { config.snipeOidcAudience = v }
         if let v = str("inventory_backend"), !v.isEmpty { config.inventoryBackend = v }
         if let v = str("cellarum_url"), !v.isEmpty { config.cellarumUrl = v }
+        if let v = str("cellarum_web_url"), !v.isEmpty { config.cellarumWebUrl = v }
         if let v = str("cellarum_oidc_audience"), !v.isEmpty { config.cellarumOidcAudience = v }
         if let v = str("cellarum_api_key"), !v.isEmpty { config.cellarumApiKey = v }
         
@@ -520,6 +525,7 @@ public struct FleetMateConfig: Codable {
         // Inventory backend
         if let v = (yaml["inventory_backend"] ?? yaml["inventoryBackend"]) as? String, !v.isEmpty { config.inventoryBackend = v }
         if let v = (yaml["cellarum_url"] ?? yaml["cellarumUrl"]) as? String, !v.isEmpty { config.cellarumUrl = v }
+        if let v = (yaml["cellarum_web_url"] ?? yaml["cellarumWebUrl"]) as? String, !v.isEmpty { config.cellarumWebUrl = v }
         if let v = (yaml["cellarum_oidc_audience"] ?? yaml["cellarumOidcAudience"]) as? String, !v.isEmpty { config.cellarumOidcAudience = v }
 
         // Teams channel-message search
@@ -729,6 +735,7 @@ public struct FleetMateConfig: Codable {
         if let v = get("snipeOidcAudience")  { config.snipeOidcAudience = v }
         if let v = get("inventoryBackend"), !v.isEmpty { config.inventoryBackend = v }
         if let v = get("cellarumUrl"), !v.isEmpty { config.cellarumUrl = v }
+        if let v = get("cellarumWebUrl"), !v.isEmpty { config.cellarumWebUrl = v }
         if let v = get("cellarumOidcAudience"), !v.isEmpty { config.cellarumOidcAudience = v }
         if let v = get("cellarumApiKey"), !v.isEmpty { config.cellarumApiKey = v }
         if let v = get("graphClientId")      { config.graphClientId = v }
@@ -814,6 +821,7 @@ public struct FleetMateConfig: Codable {
         if let v = env["SNIPE_API_KEY"] { config.snipeApiKey = v }
         if let v = env["FLEETMATE_INVENTORY_BACKEND"], !v.isEmpty { config.inventoryBackend = v }
         if let v = env["CELLARUM_API_URL"], !v.isEmpty { config.cellarumUrl = v }
+        if let v = env["CELLARUM_WEB_URL"], !v.isEmpty { config.cellarumWebUrl = v }
         if let v = env["CELLARUM_API_KEY"], !v.isEmpty { config.cellarumApiKey = v }
 
         // Microsoft Graph

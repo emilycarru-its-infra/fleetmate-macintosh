@@ -192,8 +192,8 @@ public extension AgentContext {
 
     // MARK: Inventory, Tickets, Manage, Reporting
 
-    /// `webBase` is the Snipe-IT address the asset page hangs off. With
-    /// Ledgine as the backend there is no page link, and the commands are the
+    /// `webBase` is the address of the selected backend's web app, which the
+    /// asset page hangs off. With Ledgine as the backend the commands are the
     /// backend-neutral `fleetmate inventory` lookups.
     static func asset(_ asset: SnipeAsset, webBase: String?, backend: InventoryBackend = .snipe) -> AgentContext {
         var fields = [Field("Asset ID", String(asset.id))]
@@ -214,7 +214,7 @@ public extension AgentContext {
         if let serial = asset.serial {
             commands.append(Command("look it up in every system", FleetMateCommandLine.make("device", serial)))
         }
-        let url = backend != .snipe ? nil : webBase.flatMap { base -> String? in
+        let url = backend != .snipe ? LedgineInventoryService.webUrl(base: webBase, assetId: asset.id)?.absoluteString : webBase.flatMap { base -> String? in
             let trimmed = base.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
             return trimmed.isEmpty ? nil : "\(trimmed)/hardware/\(asset.id)"
         }

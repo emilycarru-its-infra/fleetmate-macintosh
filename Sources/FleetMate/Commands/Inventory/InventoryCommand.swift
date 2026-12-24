@@ -164,7 +164,10 @@ struct InventoryArguments: ParsableArguments {
         }
 
         let api = try InventoryApi(config: config, backend: selected)
-        let path = try fill(template, backend: selected)
+        var path = try fill(template, backend: selected)
+        if path.contains("{item}") {
+            path = path.replacingOccurrences(of: "{item}", with: try await itemUUID(api))
+        }
         let payload = try requestBody()
         if payload != nil, method == "GET" {
             throw ValidationError("A GET takes no body; use --query.")
@@ -187,6 +190,19 @@ struct InventoryArguments: ParsableArguments {
             path = path.replacingOccurrences(of: "{resource}", with: InventoryApi.escape(try required(resource, "--resource")))
         }
         return path
+    }
+
+    /// The item's own id, for the Ledgine filters that take only that: an
+    /// asset number is looked up first.
+    private func itemUUID(_ api: InventoryApi) async throws -> String {
+        let given = try required(id, "--id")
+        if UUID(uuidString: given) != nil { return given }
+        let found = try await api.send("GET", path: "items/\(InventoryApi.escape(given))")
+        guard let item = try JSONSerialization.jsonObject(with: found.data) as? [String: Any],
+              let id = item["id"] as? String else {
+            throw ValidationError("Ledgine has no item \(given).")
+        }
+        return id
     }
 
     private func recordName(for backend: InventoryBackend) throws -> String {

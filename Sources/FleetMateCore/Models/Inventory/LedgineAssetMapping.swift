@@ -148,6 +148,29 @@ public enum LedgineAssetMapping {
         return [column: trimmed.isEmpty ? cleared : trimmed]
     }
 
+    /// The choices of a class's select fields, by the name an edit writes.
+    static func fieldOptions(classFields: Any?) -> [String: [String]] {
+        var options: [String: [String]] = [:]
+        for field in (classFields as? [[String: Any]]) ?? [] {
+            guard string(field["type"]) == "select", let key = string(field["key"]),
+                  let values = field["options"] as? [String], !values.isEmpty else { continue }
+            options["attributes.\(key)"] = values
+        }
+        return options
+    }
+
+    /// A domain's own lists for usage, catalog and area, under the column and
+    /// under Snipe-IT's name for it, which the sidebar sends.
+    static func fieldOptions(domainConfig: Any?) -> [String: [String]] {
+        let lists = ((domainConfig as? [String: Any])?["item_values"] as? [String: Any]) ?? [:]
+        var options: [String: [String]] = [:]
+        for (column, names) in ["usage": ["usage", "lease_usage"], "area": ["area", "lease_area"], "catalog": ["catalog"]] {
+            guard let values = lists[column] as? [String], !values.isEmpty else { continue }
+            for name in names { options[name] = values }
+        }
+        return options
+    }
+
     /// Snipe-IT's status meta for a Ledgine stage, which drives the status
     /// pill's colour and the lifecycle filters.
     static func statusMeta(forStage stage: String?) -> String? {

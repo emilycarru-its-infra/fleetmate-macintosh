@@ -431,9 +431,8 @@ class AppState: ObservableObject {
     /// Snipe-IT is selected, Ledgine's client while Ledgine is. Every asset
     /// read in the app goes through this, so Ledgine never reaches Snipe-IT.
     lazy var inventorySource: InventoryAssetSource = InventoryAssetSources.make(config: config, snipe: snipeService)
-    /// Where asset pages hang off for links: Snipe-IT's address while it is
-    /// selected, nothing for Ledgine (its web address is not configured).
-    var inventoryWebBase: String? { config.usesSnipeInventory ? config.snipeUrl : nil }
+    /// Where asset pages hang off for links: the selected backend's web address.
+    var inventoryWebBase: String? { config.usesSnipeInventory ? config.snipeUrl : config.cellarumWebUrl }
     lazy var reportMateService: ReportMateService = ReportMateService(config: config)
     /// The Reporting tab's dashboard, kept across tab switches.
     lazy var reporting = ReportingHost(config: config)

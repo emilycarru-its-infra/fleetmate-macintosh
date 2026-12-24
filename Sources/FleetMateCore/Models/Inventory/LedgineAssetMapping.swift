@@ -265,7 +265,24 @@ public enum LedgineAssetMapping {
 
     private static func datetime(_ value: Any?) -> Any {
         guard let raw = string(value) else { return NSNull() }
-        return ["datetime": raw, "formatted": raw]
+        return ["datetime": raw, "formatted": localTime(raw)]
+    }
+
+    /// Ledgine's UTC time as this Mac's own, written the way Snipe-IT shows
+    /// one. A value that is not a time is shown as it came.
+    static func localTime(_ raw: String, in zone: TimeZone = .current) -> String {
+        let reader = ISO8601DateFormatter()
+        var time = reader.date(from: raw)
+        if time == nil {
+            reader.formatOptions.insert(.withFractionalSeconds)
+            time = reader.date(from: raw)
+        }
+        guard let time else { return raw }
+        let writer = DateFormatter()
+        writer.locale = Locale(identifier: "en_US_POSIX")
+        writer.timeZone = zone
+        writer.dateFormat = "yyyy-MM-dd h:mm a"
+        return writer.string(from: time)
     }
 
     static func string(_ value: Any?) -> String? {

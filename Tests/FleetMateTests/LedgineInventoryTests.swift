@@ -266,6 +266,22 @@ final class LedgineInventoryTests: XCTestCase {
         }
     }
 
+    func testARefusalIsShownInLedginesOwnWords() async throws {
+        func said(_ body: String) -> String { LedgineInventoryService.reason(InventoryApiError.http(status: 409, body: body)) }
+        XCTAssertEqual(said(#"{"detail": "That item is on loan."}"#), "That item is on loan.")
+        XCTAssertEqual(said(#"{"detail": [{"loc": ["body"], "msg": "Field required"}, {"msg": "Too long"}]}"#), "Field required; Too long")
+        XCTAssertEqual(said("Bad gateway"), "HTTP 409: Bad gateway")
+        XCTAssertEqual(said(#"{"detail": {}}"#), #"HTTP 409: {"detail": {}}"#)
+    }
+
+    func testTimesAreShownAsLocalTimes() {
+        let zone = TimeZone(identifier: "America/Vancouver")!
+        for raw in ["2026-01-05T20:30:00Z", "2026-01-05T20:30:00.123Z", "2026-01-05T20:30:00.123456+00:00"] {
+            XCTAssertEqual(LedgineAssetMapping.localTime(raw, in: zone), "2026-01-05 12:30 PM")
+        }
+        XCTAssertEqual(LedgineAssetMapping.localTime("2026-01-05", in: zone), "2026-01-05")
+    }
+
     func testAFailedCheckInStopsTheHandOver() async throws {
         let shown = try XCTUnwrap(LedgineAssetMapping.asset(from: Self.editable()))
         let fake = FakeTransport()

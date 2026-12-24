@@ -224,9 +224,22 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
             return "Ledgine did not return a version for this item, so the change was not sent."
         }
         let data = try JSONSerialization.data(withJSONObject: body)
-        _ = try await transport.perform("PATCH", path: "items/\(assetId)", query: [], body: data,
-                                        headers: ["If-Match": etag, "Content-Type": "application/json"])
+        do {
+            _ = try await transport.perform("PATCH", path: "items/\(assetId)", query: [], body: data,
+                                            headers: ["If-Match": etag, "Content-Type": "application/json"])
+        } catch { return Self.reason(error) }
         return nil
+    }
+
+    /// Ledgine's own sentence for a refusal, without the JSON it came in.
+    static func reason(_ error: Error) -> String {
+        guard case InventoryApiError.http(_, let body) = error,
+              let answer = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] else {
+            return error.localizedDescription
+        }
+        if let detail = LedgineAssetMapping.string(answer["detail"]) { return detail }
+        let problems = (answer["detail"] as? [[String: Any]] ?? []).compactMap { LedgineAssetMapping.string($0["msg"]) }
+        return problems.isEmpty ? error.localizedDescription : problems.joined(separator: "; ")
     }
 
     /// The statuses of the item's own domain: another domain's cannot be set on it.
@@ -283,11 +296,11 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
         }
         if item["open_loan"] is [String: Any] {
             do { try await send("checkin", ["note": note]) } catch {
-                return "Check-in failed: \(error.localizedDescription)"
+                return "Check-in failed: \(Self.reason(error))"
             }
         }
         do { try await send("checkout", ["person_id": person.id, "note": note]) } catch {
-            return "Checkout failed: \(error.localizedDescription)"
+            return "Checkout failed: \(Self.reason(error))"
         }
         return nil
     }

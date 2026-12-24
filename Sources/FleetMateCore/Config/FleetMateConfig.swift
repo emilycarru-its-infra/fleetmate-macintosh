@@ -426,7 +426,7 @@ public struct FleetMateConfig: Codable {
         }
 
         // Parse as dictionary to allow missing keys (FleetMateConfig decode requires all keys)
-        guard let yaml = (try? Yams.load(yaml: contents) as? [String: Any]).map({ EarlierSettingNames.renamed($0) }) else {
+        guard let yaml = try? Yams.load(yaml: contents) as? [String: Any] else {
             FileHandle.standardError.write(Data("[FleetMate] Failed to parse \(secretsPath)\n".utf8))
             return false
         }
@@ -506,7 +506,7 @@ public struct FleetMateConfig: Codable {
               var config = try? YAMLDecoder().decode(FleetMateConfig.self, from: contents) else {
             return nil
         }
-        if let yaml = (try? Yams.load(yaml: contents) as? [String: Any]).map({ EarlierSettingNames.renamed($0) }) {
+        if let yaml = try? Yams.load(yaml: contents) as? [String: Any] {
             if let v = (yaml["inventory_backend"] ?? yaml["inventoryBackend"]) as? String, !v.isEmpty { config.inventoryBackend = v }
             applyLedgineNames(yaml, into: &config)
         }
@@ -528,7 +528,7 @@ public struct FleetMateConfig: Codable {
     /// Handles both camelCase YAML keys and the proper Codable snake_case keys.
     static func loadConfigDictionary(path: String, into config: inout FleetMateConfig) {
         guard let contents = try? String(contentsOfFile: path, encoding: .utf8),
-              let yaml = (try? Yams.load(yaml: contents) as? [String: Any]).map({ EarlierSettingNames.renamed($0) }) else { return }
+              let yaml = try? Yams.load(yaml: contents) as? [String: Any] else { return }
 
         // Apple School / Business Manager credentials in Key Vault
         if let v = (yaml["apple_org_key_vault"] ?? yaml["appleOrgKeyVault"]) as? String { config.appleOrgKeyVault = v }
@@ -720,8 +720,7 @@ public struct FleetMateConfig: Codable {
         apply(credentials: managed, into: &config)
     }
 
-    static func apply(credentials: [String: String], into config: inout FleetMateConfig) {
-        let creds = EarlierSettingNames.renamed(credentials)
+    static func apply(credentials creds: [String: String], into config: inout FleetMateConfig) {
         func get(_ key: String) -> String? { creds[key] }
         func getInt(_ key: String) -> Int? { creds[key].flatMap(Int.init) }
 
@@ -811,7 +810,7 @@ public struct FleetMateConfig: Codable {
     }
 
     private static func loadEnvironmentVariables(into config: inout FleetMateConfig) {
-        let env = EarlierSettingNames.renamed(ProcessInfo.processInfo.environment)
+        let env = ProcessInfo.processInfo.environment
 
         // ReportMate
         if let v = env["REPORTMATE_URL"] { config.reportMateUrl = v }

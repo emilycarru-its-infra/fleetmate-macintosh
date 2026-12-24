@@ -1335,13 +1335,23 @@ struct AssetDetailSidebar: View {
             fieldListboxOptions = [:]
             return
         }
+        // Ledgine's choices belong to one asset, so the last one's are never offered on the next.
+        if inventory.backend != .snipe {
+            loadedStatuses = []
+            fieldListboxOptions = [:]
+        }
+        let id = asset.id
         do {
-            loadedStatuses = try await inventory.statuses(forAssetId: asset.id)
+            let statuses = try await inventory.statuses(forAssetId: id)
+            guard asset.id == id else { return }
+            loadedStatuses = statuses
         } catch {
             print("[AssetDetailSidebar] Failed to load statuses: \(error)")
         }
         do {
-            fieldListboxOptions = try await inventory.fieldOptions(forAssetId: asset.id)
+            let options = try await inventory.fieldOptions(forAssetId: id)
+            guard asset.id == id else { return }
+            fieldListboxOptions = options
         } catch {
             print("[AssetDetailSidebar] Failed to load field options: \(error)")
         }

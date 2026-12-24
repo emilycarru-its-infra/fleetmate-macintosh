@@ -367,7 +367,7 @@ struct ValidateSubcommand: AsyncParsableCommand {
                 await validateReportMate(config: config)
             case "snipe":
                 await validateSnipe(config: config)
-            case "ledgine", "cellarum":
+            case "ledgine":
                 await validateLedgine(config: config)
             case "graph":
                 await validateGraph(config: config)
@@ -404,7 +404,7 @@ struct ValidateSubcommand: AsyncParsableCommand {
         print("Ledgine: ", terminator: "")
 
         guard config.isLedgineConfigured else {
-            print("[ERROR] Not configured (cellarum_url and cellarum_oidc_audience)".red)
+            print("[ERROR] Not configured (ledgine_url and ledgine_oidc_audience)".red)
             return
         }
 

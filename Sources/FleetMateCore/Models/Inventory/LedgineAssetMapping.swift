@@ -148,6 +148,29 @@ public enum LedgineAssetMapping {
         return [column: trimmed.isEmpty ? cleared : trimmed]
     }
 
+    /// The choices of a class's select fields, by the name an edit writes.
+    static func fieldOptions(classFields: Any?) -> [String: [String]] {
+        var options: [String: [String]] = [:]
+        for field in (classFields as? [[String: Any]]) ?? [] {
+            guard string(field["type"]) == "select", let key = string(field["key"]),
+                  let values = field["options"] as? [String], !values.isEmpty else { continue }
+            options["attributes.\(key)"] = values
+        }
+        return options
+    }
+
+    /// A domain's own lists for usage, catalog and area, under the column and
+    /// under Snipe-IT's name for it, which the sidebar sends.
+    static func fieldOptions(domainConfig: Any?) -> [String: [String]] {
+        let lists = ((domainConfig as? [String: Any])?["item_values"] as? [String: Any]) ?? [:]
+        var options: [String: [String]] = [:]
+        for (column, names) in ["usage": ["usage", "lease_usage"], "area": ["area", "lease_area"], "catalog": ["catalog"]] {
+            guard let values = lists[column] as? [String], !values.isEmpty else { continue }
+            for name in names { options[name] = values }
+        }
+        return options
+    }
+
     /// Snipe-IT's status meta for a Ledgine stage, which drives the status
     /// pill's colour and the lifecycle filters.
     static func statusMeta(forStage stage: String?) -> String? {
@@ -242,7 +265,24 @@ public enum LedgineAssetMapping {
 
     private static func datetime(_ value: Any?) -> Any {
         guard let raw = string(value) else { return NSNull() }
-        return ["datetime": raw, "formatted": raw]
+        return ["datetime": raw, "formatted": localTime(raw)]
+    }
+
+    /// Ledgine's UTC time as this Mac's own, written the way Snipe-IT shows
+    /// one. A value that is not a time is shown as it came.
+    static func localTime(_ raw: String, in zone: TimeZone = .current) -> String {
+        let reader = ISO8601DateFormatter()
+        var time = reader.date(from: raw)
+        if time == nil {
+            reader.formatOptions.insert(.withFractionalSeconds)
+            time = reader.date(from: raw)
+        }
+        guard let time else { return raw }
+        let writer = DateFormatter()
+        writer.locale = Locale(identifier: "en_US_POSIX")
+        writer.timeZone = zone
+        writer.dateFormat = "yyyy-MM-dd h:mm a"
+        return writer.string(from: time)
     }
 
     static func string(_ value: Any?) -> String? {

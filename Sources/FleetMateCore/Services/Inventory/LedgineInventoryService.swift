@@ -4,25 +4,27 @@ import Foundation
 /// device lookup, the activity feed and the wipe command's inventory query.
 ///
 /// It signs in the way `fleetmate inventory` does on Ledgine: a bearer token
-/// for `cellarum_oidc_audience` minted off the operator's own sign-in, or the
+/// for `ledgine_oidc_audience` minted off the operator's own sign-in, or the
 /// scoped key when no audience is set. No other secret is involved, and
 /// nothing here talks to Snipe-IT.
 public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sendable {
-    public let backend: InventoryBackend = .cellarum
+    public let backend: InventoryBackend = .ledgine
     public let capabilities: InventoryCapabilities = .ledgine
     /// Ledgine lists at most this many rows a page.
     static let pageSize = 500
 
     private let transport: InventoryTransport?
     private let setupProblem: String?
+    private let webBase: String
 
     public init(config: FleetMateConfig, transport: InventoryTransport? = nil) {
+        webBase = Self.webBase(config)
         if let transport {
             self.transport = transport
             setupProblem = nil
         } else {
             do {
-                self.transport = try InventoryApi(config: config, backend: .cellarum)
+                self.transport = try InventoryApi(config: config, backend: .ledgine)
                 setupProblem = nil
             } catch {
                 self.transport = nil
@@ -33,9 +35,20 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
 
     public var isConfigured: Bool { transport != nil }
 
-    /// No link: FleetMate knows Ledgine's API root, not where its web app is
-    /// served, so it offers no "Open in" button rather than guess one.
-    public func webUrl(forAssetId id: Int) -> URL? { nil }
+    /// Ledgine's web lookup, which opens the item with this number. The web app
+    /// is not always served beside the API, so the link needs
+    /// `ledgine_web_url`; without it there is no "Open in" button rather than
+    /// a guessed address.
+    public func webUrl(forAssetId id: Int) -> URL? {
+        Self.webUrl(base: webBase, assetId: id)
+    }
+
+    public static func webUrl(base: String?, assetId: Int) -> URL? {
+        let trimmed = (base ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        return trimmed.isEmpty ? nil : URL(string: "\(trimmed)/lookup?q=\(assetId)")
+    }
+
+    private static func webBase(_ config: FleetMateConfig) -> String { config.ledgineWebUrl ?? "" }
 
     // MARK: Reads
 
@@ -86,8 +99,9 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
     /// - Ledgine's location filter includes child locations. Only items
     ///   recorded at exactly the matched location are kept; the rest are
     ///   counted as left out.
-    /// - Retired, disposed and lost items, and items with no stage, are left
-    ///   out and counted.
+    /// - Only items in a stage of a device in service are kept. Retired,
+    ///   disposed and lost items, items with no stage or one FleetMate does
+    ///   not know, and stored or archived ones are left out and counted.
     /// - Every list is read to the end; an error on any page throws, so a
     ///   partial selection is never returned.
     public func targetSerials(location: String?, model: String?) async throws -> InventoryTargetLookup {
@@ -131,8 +145,10 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
                     continue
                 }
             }
-            let stage = LedgineAssetMapping.string((item["status"] as? [String: Any])?["stage"])
-            guard let stage, !Self.endOfLifeStages.contains(stage) else {
+            let status = item["status"] as? [String: Any]
+            let group = LedgineAssetMapping.string(status?["group"]) ?? ""
+            guard let stage = LedgineAssetMapping.string(status?["stage"]),
+                  Self.inServiceStages.contains(stage), !Self.archivedGroups.contains(group.lowercased()) else {
                 targets.leftOutRetired += 1
                 continue
             }
@@ -145,8 +161,13 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
         return .targets(targets)
     }
 
-    /// Stages whose items are never wipe targets.
-    static let endOfLifeStages: Set<String> = ["retired", "disposed", "lost"]
+    /// The only stages whose items a wipe may select. A stage added to Ledgine
+    /// later is left out until it is listed here.
+    static let inServiceStages: Set<String> = ["ordered", "in_stock", "in_use", "in_repair"]
+    /// Status groups whose items are never wipe targets, whatever their stage:
+    /// an item in storage can have an in-stock stage though it has left
+    /// service. A group is typed by hand, so its case does not matter.
+    static let archivedGroups: Set<String> = ["archived", "storage"]
 
     private enum Match {
         case one([String: Any])
@@ -193,14 +214,94 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
         guard let body = LedgineAssetMapping.patchBody(field: field, value: value) else {
             return "This field cannot be edited from FleetMate on Ledgine."
         }
+        return try await patch(assetId: assetId, body: body)
+    }
+
+    private func patch(assetId: Int, body: [String: Any]) async throws -> String? {
         let transport = try ready()
         let current = try await transport.perform("GET", path: "items/\(assetId)", query: [], body: nil, headers: [:])
         guard let etag = current.etag, !etag.isEmpty else {
             return "Ledgine did not return a version for this item, so the change was not sent."
         }
         let data = try JSONSerialization.data(withJSONObject: body)
-        _ = try await transport.perform("PATCH", path: "items/\(assetId)", query: [], body: data,
-                                        headers: ["If-Match": etag, "Content-Type": "application/json"])
+        do {
+            _ = try await transport.perform("PATCH", path: "items/\(assetId)", query: [], body: data,
+                                            headers: ["If-Match": etag, "Content-Type": "application/json"])
+        } catch { return Self.reason(error) }
+        return nil
+    }
+
+    /// Ledgine's own sentence for a refusal, without the JSON it came in.
+    static func reason(_ error: Error) -> String {
+        guard case InventoryApiError.http(_, let body) = error,
+              let answer = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] else {
+            return error.localizedDescription
+        }
+        if let detail = LedgineAssetMapping.string(answer["detail"]) { return detail }
+        let problems = (answer["detail"] as? [[String: Any]] ?? []).compactMap { LedgineAssetMapping.string($0["msg"]) }
+        return problems.isEmpty ? error.localizedDescription : problems.joined(separator: "; ")
+    }
+
+    /// The statuses of the item's own domain: another domain's cannot be set on it.
+    public func statuses(forAssetId id: Int) async throws -> [InventoryStatus] {
+        guard let item = try await object("items/\(id)"),
+              let domain = LedgineAssetMapping.string(item["domain_id"]) else { return [] }
+        return try await list("statuses", query: [URLQueryItem(name: "domain", value: domain)]).compactMap { row in
+            guard let id = LedgineAssetMapping.string(row["id"]) else { return nil }
+            return InventoryStatus(id: id, name: LedgineAssetMapping.string(row["name"]) ?? "Unknown")
+        }
+    }
+
+    public func changeStatus(assetId: Int, statusId: String) async throws -> String? {
+        try await patch(assetId: assetId, body: ["status_id": statusId])
+    }
+
+    /// The select fields of the item's class, and the domain's own lists for
+    /// usage, catalog and area.
+    public func fieldOptions(forAssetId id: Int) async throws -> [String: [String]] {
+        guard let item = try await object("items/\(id)") else { return [:] }
+        var options: [String: [String]] = [:]
+        if let classId = LedgineAssetMapping.string(item["class_id"]), let itemClass = try await object("classes/\(classId)") {
+            options = LedgineAssetMapping.fieldOptions(classFields: itemClass["fields"])
+        }
+        if let domainId = LedgineAssetMapping.string(item["domain_id"]), let domain = try await object("domains/\(domainId)") {
+            options.merge(LedgineAssetMapping.fieldOptions(domainConfig: domain["config"])) { _, list in list }
+        }
+        return options
+    }
+
+    public func searchPeople(_ query: String) async throws -> [InventoryPerson] {
+        let rows = try await list("people", query: [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "active", value: "true"),
+            URLQueryItem(name: "limit", value: String(Self.pageSize)),
+        ])
+        return rows.compactMap { row in
+            guard let id = LedgineAssetMapping.string(row["id"]), let name = LedgineAssetMapping.string(row["name"]) else { return nil }
+            return InventoryPerson(id: id, name: name,
+                                   username: LedgineAssetMapping.string(row["username"]) ?? LedgineAssetMapping.string(row["email"]),
+                                   department: LedgineAssetMapping.string(row["department"]))
+        }
+    }
+
+    /// The item is read first: Ledgine checks in only an item with an open
+    /// loan, and the list may be older than the last checkout.
+    public func reallocate(asset: SnipeAsset, to person: InventoryPerson, note: String) async throws -> String? {
+        guard let item = try await object("items/\(asset.id)") else { return "Ledgine no longer has this item." }
+        let transport = try ready()
+        func send(_ step: String, _ body: [String: Any]) async throws {
+            _ = try await transport.perform("POST", path: "items/\(asset.id)/\(step)", query: [],
+                                            body: try JSONSerialization.data(withJSONObject: body),
+                                            headers: ["Content-Type": "application/json"])
+        }
+        if item["open_loan"] is [String: Any] {
+            do { try await send("checkin", ["note": note]) } catch {
+                return "Check-in failed: \(Self.reason(error))"
+            }
+        }
+        do { try await send("checkout", ["person_id": person.id, "note": note]) } catch {
+            return "Checkout failed: \(Self.reason(error))"
+        }
         return nil
     }
 
@@ -208,7 +309,7 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
 
     private func ready() throws -> InventoryTransport {
         guard let transport else {
-            throw InventoryApiError.notConfigured(.cellarum, setupProblem ?? "set cellarum_url and cellarum_oidc_audience.")
+            throw InventoryApiError.notConfigured(.ledgine, setupProblem ?? "set ledgine_url and ledgine_oidc_audience.")
         }
         return transport
     }

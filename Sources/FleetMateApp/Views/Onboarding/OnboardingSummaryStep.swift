@@ -86,7 +86,9 @@ struct OnboardingSummaryStep: View {
                                         Text(result.message)
                                             .appFont(.caption)
                                             .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                            .lineLimit(3)
+                                            .multilineTextAlignment(.trailing)
+                                            .help(result.message)
                                     }
                                 }
                             }
@@ -126,8 +128,8 @@ struct OnboardingSummaryStep: View {
     /// Ledgine comes from the managed settings and signs in as the operator,
     /// so there is nothing to enter, only what will be used.
     private var ledgineSummaryRows: [(String, String)] {
-        var rows: [(String, String)] = [("URL", appState.config.cellarumUrl ?? "Not set in the managed settings")]
-        rows.append(("Auth", (appState.config.cellarumOidcAudience ?? "").isEmpty ? "Scoped API key" : "Your sign-in (OIDC)"))
+        var rows: [(String, String)] = [("URL", appState.config.ledgineUrl ?? "Not set in the managed settings")]
+        rows.append(("Auth", (appState.config.ledgineOidcAudience ?? "").isEmpty ? "Scoped API key" : "Your sign-in (OIDC)"))
         return rows
     }
 
@@ -347,7 +349,7 @@ struct OnboardingSummaryStep: View {
     private func testLedgine(config: FleetMateConfig) async -> ConnectionTestResult {
         guard config.isLedgineConfigured else {
             return ConnectionTestResult(service: "Ledgine", success: false,
-                                        message: "Set cellarum_url and cellarum_oidc_audience in the managed settings")
+                                        message: "Set ledgine_url and ledgine_oidc_audience in the managed settings")
         }
         do {
             let who = try await LedgineInventoryService(config: config).signedInPerson()

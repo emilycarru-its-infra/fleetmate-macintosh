@@ -71,7 +71,7 @@ public enum AuthProviderGrouping {
         case .ledgine:
             // The operator's own Entra token for the audience, as Snipe-IT's
             // OIDC bearer; a scoped key otherwise.
-            return config.cellarumOidcAudience?.isEmpty == false ? .browserSso : .storedCredential
+            return config.ledgineOidcAudience?.isEmpty == false ? .browserSso : .storedCredential
         case .tdx:
             switch config.tdxAuthMethod {
             case .serviceAccount, .userPassword: return .storedCredential
@@ -121,7 +121,7 @@ public enum AuthProviderGrouping {
             if config.snipeOidcAudience?.isEmpty == false { return "OIDC bearer" }
             return provider(for: system, config: config) == .browserSso ? "Browser SSO" : "API key"
         case .ledgine:
-            return config.cellarumOidcAudience?.isEmpty == false ? "OIDC bearer" : "Scoped API key"
+            return config.ledgineOidcAudience?.isEmpty == false ? "OIDC bearer" : "Scoped API key"
         case .tdx:
             switch config.tdxAuthMethod {
             case .serviceAccount: return "Service account"

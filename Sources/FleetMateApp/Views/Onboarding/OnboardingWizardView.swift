@@ -74,7 +74,7 @@ class OnboardingWizardState: ObservableObject {
     /// setup step: it signs in with the operator's own account.
     @Published var inventoryBackend: InventoryBackend = .snipe
     var enableSnipe: Bool { selectedModules.contains(.inventory) && inventoryBackend == .snipe }
-    var enableLedgine: Bool { selectedModules.contains(.inventory) && inventoryBackend == .cellarum }
+    var enableLedgine: Bool { selectedModules.contains(.inventory) && inventoryBackend == .ledgine }
     var enableTdx: Bool { selectedModules.contains(.tickets) }
     var enableDevOps: Bool { selectedModules.contains(.projects) }
     var enableManage: Bool { selectedModules.contains(.manage) }

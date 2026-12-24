@@ -112,7 +112,6 @@ public struct ModuleEnablement: Equatable, Sendable {
         "assets": .inventory,
         "snipe": .inventory,
         "ledgine": .inventory,
-        "cellarum": .inventory,
         "tdx": .tickets,
         "devops": .projects,
         "repos": .development,

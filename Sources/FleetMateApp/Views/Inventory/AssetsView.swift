@@ -206,7 +206,7 @@ struct AssetsView: View {
                         systemImage: "gear.badge.xmark",
                         description: Text(appState.config.usesSnipeInventory
                             ? "Snipe-IT is not configured. Set SNIPE_URL and SNIPE_API_KEY in your config."
-                            : "Ledgine is not configured. Set cellarum_url and cellarum_oidc_audience in your config.")
+                            : "Ledgine is not configured. Set ledgine_url and ledgine_oidc_audience in your config.")
                     )
                     Spacer()
                 }
@@ -245,7 +245,6 @@ struct AssetsView: View {
                             AssetDetailSidebar(
                                 asset: asset,
                                 inventory: appState.inventorySource,
-                                snipeService: appState.snipeService,
                                 onClose: { selectedAsset = nil; selectedAssetIds = [] },
                                 onReAllocate: { showReAllocateSheet = true },
                                 onSaved: { loadAllAssets() }
@@ -290,8 +289,8 @@ struct AssetsView: View {
             if let asset = selectedAsset, appState.inventorySource.capabilities.reallocate {
                 ReAllocateSheet(
                     asset: asset,
-                    snipeService: appState.snipeService,
-                    onComplete: { updatedAsset in
+                    inventory: appState.inventorySource,
+                    onComplete: {
                         showReAllocateSheet = false
                         // Refresh the cache after re-allocation
                         loadAllAssets()
@@ -702,24 +701,21 @@ enum AssetDetailPane: String {
 struct AssetDetailSidebar: View {
     @EnvironmentObject private var appState: AppState
     let asset: SnipeAsset
-    /// The selected backend: reads, history and field edits go here.
+    /// The selected backend: every read and edit goes here.
     let inventory: InventoryAssetSource
-    /// Snipe-IT's own extras (status labels, field options, status change),
-    /// used only while Snipe-IT is the selected backend.
-    let snipeService: SnipeService
     let onClose: () -> Void
     let onReAllocate: () -> Void
     let onSaved: () -> Void
 
     // Edit state
-    @State private var editStatusId: Int? = nil
+    @State private var editStatusId: String? = nil
     @State private var hasEdits = false
     @State private var isSaving = false
     @State private var saveError: String? = nil
     @State private var saveSucceeded = false
 
     // Loaded option lists
-    @State private var loadedStatusLabels: [SnipeStatusLabel] = []
+    @State private var loadedStatuses: [InventoryStatus] = []
     /// Listbox custom fields' options, keyed by db column — so editing a
     /// dropdown field offers its real choices instead of a text field.
     @State private var fieldListboxOptions: [String: [String]] = [:]
@@ -1062,20 +1058,27 @@ struct AssetDetailSidebar: View {
 
     // MARK: - Prioritized cards
 
+    /// The picker's row for the status the asset has now, by Snipe-IT's id or
+    /// by name: Ledgine's rows carry only the name.
+    private var currentStatusId: String {
+        if let id = asset.statusLabel?.id, loadedStatuses.contains(where: { $0.id == String(id) }) { return String(id) }
+        return loadedStatuses.first { $0.name == asset.statusLabel?.name }?.id ?? ""
+    }
+
     private var statusCard: some View {
         sectionCard("Status", systemImage: "circle.dashed") {
-            if !loadedStatusLabels.isEmpty {
+            if !loadedStatuses.isEmpty {
                 HStack(alignment: .top) {
                     Text("Status")
                         .appFont(.callout)
                         .foregroundColor(.secondary)
                         .frame(width: 110, alignment: .leading)
                     Picker("", selection: Binding(
-                        get: { editStatusId ?? asset.statusLabel?.id ?? 0 },
+                        get: { editStatusId ?? currentStatusId },
                         set: { editStatusId = $0; hasEdits = true }
                     )) {
-                        ForEach(loadedStatusLabels, id: \.id) { label in
-                            Text(label.name ?? "Unknown").tag(label.id)
+                        ForEach(loadedStatuses) { status in
+                            Text(status.name).tag(status.id)
                         }
                     }
                     .labelsHidden()
@@ -1327,31 +1330,30 @@ struct AssetDetailSidebar: View {
     }
 
     private func loadDropdownOptions() async {
-        // Status labels and field options are Snipe-IT's; with another
-        // backend the status shows read-only and fields edit as text.
         guard inventory.capabilities.changeStatus || inventory.capabilities.fieldOptions else {
-            loadedStatusLabels = []
+            loadedStatuses = []
             fieldListboxOptions = [:]
             return
         }
+        // Ledgine's choices belong to one asset, so the last one's are never offered on the next.
+        if inventory.backend != .snipe {
+            loadedStatuses = []
+            fieldListboxOptions = [:]
+        }
+        let id = asset.id
         do {
-            loadedStatusLabels = try await snipeService.getStatusLabels()
+            let statuses = try await inventory.statuses(forAssetId: id)
+            guard asset.id == id else { return }
+            loadedStatuses = statuses
         } catch {
-            print("[AssetDetailSidebar] Failed to load status labels: \(error)")
+            print("[AssetDetailSidebar] Failed to load statuses: \(error)")
         }
         do {
-            let defs = try await snipeService.getFieldDefinitions()
-            var options: [String: [String]] = [:]
-            for def in defs {
-                if let column = def.dbColumnName,
-                   (def.type ?? "").lowercased() == "listbox",
-                   let values = def.fieldValuesArray, !values.isEmpty {
-                    options[column] = values
-                }
-            }
+            let options = try await inventory.fieldOptions(forAssetId: id)
+            guard asset.id == id else { return }
             fieldListboxOptions = options
         } catch {
-            print("[AssetDetailSidebar] Failed to load field definitions: \(error)")
+            print("[AssetDetailSidebar] Failed to load field options: \(error)")
         }
     }
 
@@ -1364,13 +1366,9 @@ struct AssetDetailSidebar: View {
             defer { isSaving = false }
 
             do {
-                var request = SnipeAssetUpdateRequest()
-                if let statusId = editStatusId {
-                    request.statusId = statusId
-                }
-                let response = try await snipeService.updateAsset(assetId: asset.id, request: request)
-                if response.status == "error" {
-                    saveError = response.messages ?? "Update failed"
+                if let statusId = editStatusId,
+                   let message = try await inventory.changeStatus(assetId: asset.id, statusId: statusId) {
+                    saveError = message
                 } else {
                     saveSucceeded = true
                     hasEdits = false
@@ -1576,12 +1574,12 @@ struct LifecycleBar: View {
 
 struct ReAllocateSheet: View {
     let asset: SnipeAsset
-    let snipeService: SnipeService
-    let onComplete: (SnipeAsset?) -> Void
+    let inventory: InventoryAssetSource
+    let onComplete: () -> Void
 
     @State private var searchText = ""
-    @State private var users: [SnipeUser] = []
-    @State private var selectedUser: SnipeUser?
+    @State private var users: [InventoryPerson] = []
+    @State private var selectedUser: InventoryPerson?
     @State private var isSearching = false
     @State private var isProcessing = false
     @State private var errorMessage: String?
@@ -1644,14 +1642,14 @@ struct ReAllocateSheet: View {
                 List(users, selection: $selectedUser) { user in
                     HStack {
                         VStack(alignment: .leading) {
-                            Text(user.fullName)
+                            Text(user.name)
                                 .fontWeight(.medium)
                             Text(user.username ?? "")
                                 .appFont(.caption)
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
-                        if let dept = user.department?.name {
+                        if let dept = user.department {
                             Text(dept)
                                 .appFont(.caption)
                                 .foregroundColor(.secondary)
@@ -1705,7 +1703,7 @@ struct ReAllocateSheet: View {
             isSearching = true
             defer { isSearching = false }
             do {
-                users = try await snipeService.getUsers(search: searchText)
+                users = try await inventory.searchPeople(searchText)
             } catch {
                 errorMessage = "Failed to search users: \(error.localizedDescription)"
             }
@@ -1721,34 +1719,10 @@ struct ReAllocateSheet: View {
 
             do {
                 let noteText = "Re-allocated via FleetMate\(note.isEmpty ? "" : ": \(note)")"
-                print("[ReAllocate] Starting: asset=\(asset.id) → user=\(targetUser.id) (\(targetUser.username ?? "?"))")
-
-                // Step 1: Check in the asset only if it is currently assigned to someone
-                if asset.assignedTo != nil {
-                    print("[ReAllocate] Checking in asset \(asset.id)...")
-                    let checkinReq = SnipeCheckinRequest(note: noteText)
-                    let checkinResult = try await snipeService.checkinAsset(assetId: asset.id, request: checkinReq)
-                    print("[ReAllocate] Checkin: status=\(checkinResult.status) msg=\(checkinResult.messages ?? "nil")")
-                    if checkinResult.status == "error" {
-                        errorMessage = "Check-in failed: \(checkinResult.messages ?? "Unknown error")"
-                        return
-                    }
-                }
-
-                // Step 2: Check out to new user (checkout_to_type required by Snipe-IT)
-                print("[ReAllocate] Checking out asset \(asset.id) to user \(targetUser.id)...")
-                let checkoutReq = SnipeCheckoutRequest(
-                    assignedUser: targetUser.id,
-                    checkoutToType: "user",
-                    note: noteText
-                )
-                let result = try await snipeService.checkoutAsset(assetId: asset.id, request: checkoutReq)
-                print("[ReAllocate] Checkout: status=\(result.status) msg=\(result.messages ?? "nil")")
-
-                if result.status == "error" {
-                    errorMessage = "Checkout failed: \(result.messages ?? "Unknown error")"
+                if let message = try await inventory.reallocate(asset: asset, to: targetUser, note: noteText) {
+                    errorMessage = message
                 } else {
-                    onComplete(result.payload)
+                    onComplete()
                 }
             } catch {
                 print("[ReAllocate] Error: \(error)")

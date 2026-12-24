@@ -94,9 +94,9 @@ struct LoginCommand: AsyncParsableCommand {
         }
 
         // Ledgine, when it is the selected inventory — the operator's own Entra
-        // token for cellarum_oidc_audience. Snipe-IT is then not checked.
+        // token for ledgine_oidc_audience. Snipe-IT is then not checked.
         if !config.usesSnipeInventory && config.isLedgineConfigured {
-            let oidc = (config.cellarumOidcAudience ?? "").isEmpty == false
+            let oidc = (config.ledgineOidcAudience ?? "").isEmpty == false
             do {
                 let who = try await LedgineInventoryService(config: config).signedInPerson()
                 report.set(.ledgine, .ok, oidc ? "SSO identity valid · \(who ?? "signed in")" : (who ?? "signed in"))

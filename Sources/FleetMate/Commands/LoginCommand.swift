@@ -94,7 +94,7 @@ struct LoginCommand: AsyncParsableCommand {
         }
 
         // Ledgine, when it is the selected inventory — the operator's own Entra
-        // token for cellarum_oidc_audience. Snipe-IT is then not checked.
+        // token for ledgine_oidc_audience. Snipe-IT is then not checked.
         if !config.usesSnipeInventory && config.isLedgineConfigured {
             let oidc = (config.cellarumOidcAudience ?? "").isEmpty == false
             do {

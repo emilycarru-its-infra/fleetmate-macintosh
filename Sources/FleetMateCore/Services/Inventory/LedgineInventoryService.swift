@@ -4,7 +4,7 @@ import Foundation
 /// device lookup, the activity feed and the wipe command's inventory query.
 ///
 /// It signs in the way `fleetmate inventory` does on Ledgine: a bearer token
-/// for `cellarum_oidc_audience` minted off the operator's own sign-in, or the
+/// for `ledgine_oidc_audience` minted off the operator's own sign-in, or the
 /// scoped key when no audience is set. No other secret is involved, and
 /// nothing here talks to Snipe-IT.
 public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sendable {
@@ -37,7 +37,7 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
 
     /// Ledgine's web lookup, which opens the item with this number. The web app
     /// is not always served beside the API, so the link needs
-    /// `cellarum_web_url`; without it there is no "Open in" button rather than
+    /// `ledgine_web_url`; without it there is no "Open in" button rather than
     /// a guessed address.
     public func webUrl(forAssetId id: Int) -> URL? {
         Self.webUrl(base: webBase, assetId: id)
@@ -48,7 +48,7 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
         return trimmed.isEmpty ? nil : URL(string: "\(trimmed)/lookup?q=\(assetId)")
     }
 
-    private static func webBase(_ config: FleetMateConfig) -> String { config.cellarumWebUrl ?? "" }
+    private static func webBase(_ config: FleetMateConfig) -> String { config.ledgineWebUrl ?? "" }
 
     // MARK: Reads
 
@@ -293,7 +293,7 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
 
     private func ready() throws -> InventoryTransport {
         guard let transport else {
-            throw InventoryApiError.notConfigured(.cellarum, setupProblem ?? "set cellarum_url and cellarum_oidc_audience.")
+            throw InventoryApiError.notConfigured(.cellarum, setupProblem ?? "set ledgine_url and ledgine_oidc_audience.")
         }
         return transport
     }

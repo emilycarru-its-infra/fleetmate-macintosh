@@ -206,7 +206,7 @@ struct AssetsView: View {
                         systemImage: "gear.badge.xmark",
                         description: Text(appState.config.usesSnipeInventory
                             ? "Snipe-IT is not configured. Set SNIPE_URL and SNIPE_API_KEY in your config."
-                            : "Ledgine is not configured. Set cellarum_url and cellarum_oidc_audience in your config.")
+                            : "Ledgine is not configured. Set ledgine_url and ledgine_oidc_audience in your config.")
                     )
                     Spacer()
                 }

@@ -1,4 +1,5 @@
 import XCTest
+import Yams
 @testable import FleetMateCore
 
 /// The inventory backend switch, the Ledgine asset source and its mapping into
@@ -102,6 +103,43 @@ final class LedgineInventoryTests: XCTestCase {
         }
     }
 
+    func testManagedSettingsAreReadUnderTheLedgineNamesAndTheEarlierOnes() {
+        var named = FleetMateConfig()
+        FleetMateConfig.apply(credentials: [
+            "ledgineUrl": "https://new.example.com", "cellarumUrl": "https://old.example.com",
+            "ledgineOidcAudience": "api://new", "ledgineWebUrl": "https://web.example.com",
+        ], into: &named)
+        XCTAssertEqual(named.cellarumUrl, "https://new.example.com")
+        XCTAssertEqual(named.cellarumOidcAudience, "api://new")
+        XCTAssertEqual(named.ledgineWebUrl, "https://web.example.com")
+
+        var earlier = FleetMateConfig()
+        FleetMateConfig.apply(credentials: ["cellarumUrl": "https://old.example.com", "cellarumOidcAudience": "api://old"], into: &earlier)
+        XCTAssertEqual(earlier.cellarumUrl, "https://old.example.com")
+        XCTAssertEqual(earlier.cellarumOidcAudience, "api://old")
+    }
+
+    func testTheConfigFileIsReadUnderTheLedgineNamesAndTheEarlierOnes() throws {
+        // A complete file decodes; a partial one goes through the fallback reader.
+        for base in [try YAMLEncoder().encode(FleetMateConfig()), ""] {
+            for prefix in ["ledgine", "cellarum"] {
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).yaml")
+                defer { try? FileManager.default.removeItem(at: file) }
+                try (base + "inventory_backend: ledgine\n\(prefix)_url: https://a.example.com\n\(prefix)_oidc_audience: api://a\n")
+                    .write(to: file, atomically: true, encoding: .utf8)
+                var config = FleetMateConfig()
+                if base.isEmpty {
+                    XCTAssertNil(FleetMateConfig.loadFromFile(path: file.path))
+                    FleetMateConfig.loadConfigDictionary(path: file.path, into: &config)
+                } else {
+                    config = try XCTUnwrap(FleetMateConfig.loadFromFile(path: file.path))
+                }
+                XCTAssertEqual(config.cellarumUrl, "https://a.example.com", prefix)
+                XCTAssertEqual(config.cellarumOidcAudience, "api://a", prefix)
+            }
+        }
+    }
+
     func testSnipeStaysTheDefaultAndConfigured() {
         let config = snipeConfig()
         XCTAssertEqual(config.selectedInventoryBackend, .snipe)
@@ -172,7 +210,7 @@ final class LedgineInventoryTests: XCTestCase {
         XCTAssertEqual(source.capabilities, .ledgine)
         XCTAssertNil(source.webUrl(forAssetId: 1042), "No web address is configured, so no link is guessed")
         var linked = config
-        linked.cellarumWebUrl = "https://assets.example.com/"
+        linked.ledgineWebUrl = "https://assets.example.com/"
         XCTAssertEqual(InventoryAssetSources.make(config: linked, ledgineTransport: fake).webUrl(forAssetId: 1042)?.absoluteString,
                        "https://assets.example.com/lookup?q=1042")
 
@@ -812,5 +850,60 @@ final class LedgineInventoryTests: XCTestCase {
         XCTAssertEqual(context.source, "Ledgine")
         XCTAssertTrue(context.markdown.contains("fleetmate inventory assets find-tag --id LT-0001"))
         XCTAssertFalse(context.markdown.contains("fleetmate snipe"))
+    }
+
+    // MARK: What a Ledgine request needs beyond Snipe-IT's
+
+    private static func domains(_ slugs: [String]) -> [[String: Any]] {
+        slugs.enumerated().map { index, slug in
+            ["id": "0000000\(index)-0000-4000-8000-000000000000", "slug": slug, "name": "The \(slug)"]
+        }
+    }
+
+    func testAListIsReadInTheOnlyDomainThePersonSees() async throws {
+        let api = FakeTransport()
+        api.answer = { _ in Self.json(Self.domains(["lab"])) }
+        let path = try await LedgineRequest.fillDomain("deployment-waves?domain_id={domain}", query: [], name: nil, api)
+        XCTAssertEqual(path, "deployment-waves?domain_id=00000000-0000-4000-8000-000000000000")
+        XCTAssertEqual(api.calls.map(\.path), ["domains"])
+    }
+
+    func testSeveralDomainsNeedOneNamed() async throws {
+        let api = FakeTransport()
+        api.answer = { _ in Self.json(Self.domains(["lab", "press"])) }
+        do {
+            _ = try await LedgineRequest.domainId(nil, api)
+            XCTFail("A domain was guessed")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("lab, press"), error.localizedDescription)
+        }
+        let bySlug = try await LedgineRequest.domainId("Press", api)
+        let byName = try await LedgineRequest.domainId("the lab", api)
+        XCTAssertEqual(bySlug, "00000001-0000-4000-8000-000000000000")
+        XCTAssertEqual(byName, "00000000-0000-4000-8000-000000000000")
+        do {
+            _ = try await LedgineRequest.domainId("other", api)
+            XCTFail("An unknown domain was accepted")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("other")) }
+    }
+
+    func testADomainGivenAsAQueryIsLeftAlone() async throws {
+        let api = FakeTransport()
+        let path = try await LedgineRequest.fillDomain(
+            "lease-buyouts?domain_id={domain}", query: [URLQueryItem(name: "domain_id", value: "x")], name: nil, api)
+        XCTAssertEqual(path, "lease-buyouts")
+        XCTAssertTrue(api.calls.isEmpty)
+    }
+
+    func testAChangeCarriesTheVersionOrIsNotMade() async throws {
+        let api = FakeTransport()
+        api.answer = { _ in Self.json([:] as [String: Any], etag: "W/\"a-3\"") }
+        let headers = try await LedgineRequest.versionHeaders("maintenances/a", api)
+        XCTAssertEqual(headers, ["If-Match": "W/\"a-3\""])
+        api.answer = { _ in Self.json([:] as [String: Any]) }
+        do {
+            _ = try await LedgineRequest.versionHeaders("maintenances/a", api)
+            XCTFail("A change without a version was allowed")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("nothing was changed")) }
     }
 }

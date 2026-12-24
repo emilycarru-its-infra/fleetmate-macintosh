@@ -347,7 +347,7 @@ struct OnboardingSummaryStep: View {
     private func testLedgine(config: FleetMateConfig) async -> ConnectionTestResult {
         guard config.isLedgineConfigured else {
             return ConnectionTestResult(service: "Ledgine", success: false,
-                                        message: "Set cellarum_url and cellarum_oidc_audience in the managed settings")
+                                        message: "Set ledgine_url and ledgine_oidc_audience in the managed settings")
         }
         do {
             let who = try await LedgineInventoryService(config: config).signedInPerson()

@@ -72,7 +72,7 @@ public protocol InventoryTransport: Sendable {
 /// Raw, authenticated access to the active inventory backend's REST API.
 ///
 /// Snipe-IT authenticates with an Entra bearer token for `snipe_oidc_audience`
-/// or the API key; Cellarum with a bearer token for `cellarum_oidc_audience`
+/// or the API key; Ledgine with a bearer token for `ledgine_oidc_audience`
 /// or a scoped key sent as X-API-Key.
 public final class InventoryApi: InventoryTransport, @unchecked Sendable {
     public let backend: InventoryBackend
@@ -96,13 +96,13 @@ public final class InventoryApi: InventoryTransport, @unchecked Sendable {
             apiKey = config.cellarumApiKey
         }
         guard var url = base?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else {
-            throw InventoryApiError.notConfigured(selected, "set \(selected == .snipe ? "snipe_url" : "cellarum_url").")
+            throw InventoryApiError.notConfigured(selected, "set \(selected == .snipe ? "snipe_url" : "ledgine_url").")
         }
         while url.hasSuffix("/") { url.removeLast() }
         if !url.hasSuffix("/api/v1") { url += "/api/v1" }
         root = url
         guard (audience ?? "").isEmpty == false || (apiKey ?? "").isEmpty == false else {
-            let prefix = selected == .snipe ? "snipe" : "cellarum"
+            let prefix = selected == .snipe ? "snipe" : "ledgine"
             throw InventoryApiError.notConfigured(selected, "set \(prefix)_oidc_audience or \(prefix)_api_key.")
         }
         let configuration = URLSessionConfiguration.ephemeral

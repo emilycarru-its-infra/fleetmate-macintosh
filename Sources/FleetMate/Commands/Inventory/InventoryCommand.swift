@@ -46,7 +46,7 @@ struct InventoryArguments: ParsableArguments {
     @Option(help: "Note stored with an uploaded file")
     var notes: String?
 
-    @Option(help: "Ledgine domain holding an uploaded file (files upload on Ledgine)")
+    @Option(help: "Ledgine domain to read or to hold an uploaded file, by its short name or ID; not needed when you have one")
     var domain: String?
 
     @Option(help: "Use this backend for one call instead of the configured one: snipe, or ledgine (also cellarum)")
@@ -158,6 +158,9 @@ struct InventoryArguments: ParsableArguments {
                 throw ValidationError("Unknown operation '\(group) \(name)'. See fleetmate inventory --help.")
             }
             guard let route = known.route(for: selected) else {
+                if selected == .cellarum, (group, name) == ("store", "shipment") {
+                    throw ValidationError("Ledgine records a shipment on the vendor's order. Use 'orders shipment' with the vendor_order_id that 'store order show' gives.")
+                }
                 throw ValidationError("\(selected.displayName) has no '\(group) \(name)'. Use the api operation, or see fleetmate inventory operations.")
             }
             (method, template) = route
@@ -172,7 +175,11 @@ struct InventoryArguments: ParsableArguments {
         if payload != nil, method == "GET" {
             throw ValidationError("A GET takes no body; use --query.")
         }
-        let response = try await api.send(method, path: path, query: try queryItems(), body: payload)
+        let items = try queryItems()
+        path = try await LedgineRequest.fillDomain(path, query: items, name: domain, api)
+        let headers = selected == .cellarum && LedgineRequest.changesAVersion.contains("\(group) \(name)")
+            ? try await LedgineRequest.versionHeaders(path, api) : [:]
+        let response = try await api.send(method, path: path, query: items, body: payload, headers: headers)
         try printResponse(response)
     }
 
@@ -265,7 +272,7 @@ struct InventoryArguments: ParsableArguments {
         }
         let response = try await api.upload(
             file: URL(fileURLWithPath: path), snipeRecord: names.snipe, cellarumRecord: names.cellarum,
-            id: try required(id, "--id"), notes: notes, domain: domain
+            id: try required(id, "--id"), notes: notes, domain: try await holdingDomain(domain, api)
         )
         try printResponse(response)
     }
@@ -297,9 +304,15 @@ struct InventoryArguments: ParsableArguments {
         }
         let response = try await api.upload(
             file: URL(fileURLWithPath: path), snipeRecord: "hardware", cellarumRecord: "item",
-            id: assetID, notes: notes, domain: holdingDomain
+            id: assetID, notes: notes, domain: try await self.holdingDomain(holdingDomain, api)
         )
         try printResponse(response)
+    }
+
+    /// The ID of the domain given for a file; Ledgine takes no short name there.
+    private func holdingDomain(_ name: String?, _ api: InventoryApi) async throws -> String? {
+        guard api.backend == .cellarum, let name else { return name }
+        return try await LedgineRequest.domainId(name, api)
     }
 
     private func printResponse(_ response: InventoryApi.Response) throws {

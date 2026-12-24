@@ -404,7 +404,7 @@ struct ValidateSubcommand: AsyncParsableCommand {
         print("Ledgine: ", terminator: "")
 
         guard config.isLedgineConfigured else {
-            print("[ERROR] Not configured (cellarum_url and cellarum_oidc_audience)".red)
+            print("[ERROR] Not configured (ledgine_url and ledgine_oidc_audience)".red)
             return
         }
 

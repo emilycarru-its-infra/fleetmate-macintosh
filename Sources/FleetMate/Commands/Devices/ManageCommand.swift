@@ -241,17 +241,24 @@ struct ManageRunSubcommand: AsyncParsableCommand {
         let script: String
         let label: String
         let trust: CommandTrustLevel
+        let basis: ConfirmedRun.RatingBasis
         if let entry = CommandLibrary.find(label: command, in: library) {
             script = entry.command
             label = entry.label
-            trust = entry.trustLevel
+            trust = entry.effectiveTrust
+            basis = .libraryAndText
         } else {
             script = command
             label = command
             trust = CommandTrustLevel.inferred(from: command)
+            basis = .text
         }
         if let template = PlaceholderTemplate.detect(label: label, command: script) {
             print("[ERROR] \(label) needs values for \(template.placeholders.joined(separator: ", ")); run it from the app.".red)
+            throw ExitCode.failure
+        }
+        if let reason = RunText.refusal(for: script) {
+            print("[ERROR] \(label): \(reason)".red)
             throw ExitCode.failure
         }
 
@@ -266,15 +273,27 @@ struct ManageRunSubcommand: AsyncParsableCommand {
             throw ExitCode.failure
         }
 
-        if trust != .safe && !yes {
-            print("\(trust.warningTitle) \(label)".yellow.bold)
-            print(trust.warningMessage)
-            print("Targets: \(targets.count) online machine\(targets.count == 1 ? "" : "s") in \(target.name)")
-            print("Type yes to continue: ", terminator: "")
-            guard let answer = readLine(), answer.trimmingCharacters(in: .whitespaces).lowercased() == "yes" else {
-                print("Cancelled.")
-                throw ExitCode.failure
-            }
+        // What is about to run is shown on standard error, straight to the descriptor with no buffering,
+        // so machine-readable output on standard output stays clean and the text is on screen before any question.
+        let shown = ConfirmedRun(typed: script, label: label, trust: trust, recordHistory: false, targets: [], basis: basis)
+        let sshUser = user ?? manage.resolvedSshUser
+        let port = manage.toSecureShellConfig().port
+        let needsQuestion = trust != .safe
+        var details = "\(shown.title) \(shown.labelDisplay)\n\(shown.explanation)\n\(shown.ratingBasis.note)\n"
+        details += "Exactly what will run (\(shown.scriptDisplayLines.count) line\(shown.scriptDisplayLines.count == 1 ? "" : "s"), escaped):\n"
+        for (number, line) in shown.scriptDisplayLines.enumerated() { details += "  \(number + 1)  \(line)\n" }
+        details += "\(targets.count) online machine\(targets.count == 1 ? "" : "s") in \(ConfirmationDisplay.line(target.name)); addresses from the last scan, user \(ConfirmationDisplay.line(sshUser)), port \(port):\n"
+        for t in targets {
+            let source = ConfirmedTarget(computer: t.computer, address: t.ip, user: sshUser, port: port, source: results[t.computer.id]?.source ?? .none).sourceLabel
+            details += "  \(ConfirmationDisplay.line(t.computer.displayName))  \(ConfirmationDisplay.line(t.ip))  (\(source))\n"
+        }
+        details += ConfirmedRun.connectionNotice + "\n"
+        if yes { _ = CliConfirmation.writeAll(STDERR_FILENO, Array(details.utf8)) }
+        switch CliConfirmation.decide(needsQuestion: needsQuestion, yes: yes, preface: details) {
+        case .proceed: break
+        case .refused(let reason):
+            print(reason)
+            throw ExitCode.failure
         }
 
         if !json { print("Running \(label) on \(targets.count) machine\(targets.count == 1 ? "" : "s")…\n".cyan) }
@@ -396,7 +415,7 @@ struct ManageLibrarySubcommand: AsyncParsableCommand {
             source = path ?? store.commandsPath
         }
         let filtered = categories.filter { category == nil || $0.name.lowercased() == category!.lowercased() }
-        let rows = filtered.flatMap { cat in cat.commands.map { LibraryRow(category: cat.name, label: $0.label, command: $0.command, trust: $0.trustLevel.rawValue) } }
+        let rows = filtered.flatMap { cat in cat.commands.map { LibraryRow(category: cat.name, label: $0.label, command: $0.command, trust: $0.effectiveTrust.rawValue) } }
         if json {
             try ManageCli.printJSON(rows)
             return
@@ -406,7 +425,7 @@ struct ManageLibrarySubcommand: AsyncParsableCommand {
             print("\n" + cat.name.bold)
             for cmd in cat.commands {
                 let trust: String
-                switch cmd.trustLevel {
+                switch cmd.effectiveTrust {
                 case .safe: trust = "safe".green
                 case .caution: trust = "caution".yellow
                 case .destructive: trust = "destructive".red

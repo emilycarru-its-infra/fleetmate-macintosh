@@ -10,6 +10,10 @@ enum GlobalSearchRouter {
             appState.knowledge.openPage = page
             return
         }
+        if let id = hit.devHitID {
+            appState.devMate.openSearchHit(id)
+            return
+        }
         if let link = hit.link {
             appState.open(link.url)
             return

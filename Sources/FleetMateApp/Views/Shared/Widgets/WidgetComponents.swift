@@ -1,6 +1,7 @@
 import SwiftUI
 import Charts
 import FleetMateCore
+import DevMateUI
 
 // MARK: - Widgets Section
 
@@ -18,9 +19,13 @@ extension AppTab {
     /// Development moved to collapsed-by-default and Projects to shown, so
     /// their keys moved too: a choice stored before the change does not
     /// override the new default; the next one is kept as before.
+    /// Development's graphs are DevMate's, so its key is DevMate's too.
+    /// Projects keeps the opposite sense in DevMate (charts shown), which
+    /// `GraphsToolbarButton` handles itself.
     var widgetsCollapsedKey: String {
         switch self {
-        case .development, .projects: "widgets.collapsed.\(rawValue).v2"
+        case .development: DevMateGraphs.developmentHiddenKey
+        case .projects: "widgets.collapsed.\(rawValue).v2"
         default: "widgets.collapsed.\(rawValue)"
         }
     }
@@ -104,26 +109,32 @@ private struct WidgetStripHeight: PreferenceKey {
 struct GraphsToolbarButton: View {
     let tab: AppTab
     @AppStorage private var collapsed: Bool
+    /// Projects' charts are DevMate's, stored as shown rather than hidden.
+    @AppStorage(DevMateGraphs.projectsChartsShownKey) private var projectsChartsShown = true
 
     init(tab: AppTab) {
         self.tab = tab
         _collapsed = AppStorage(wrappedValue: tab.widgetsCollapsedByDefault, tab.widgetsCollapsedKey)
     }
 
+    private var isHidden: Bool { tab == .projects ? !projectsChartsShown : collapsed }
+
     var body: some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.22)) { collapsed.toggle() }
+            withAnimation(.easeInOut(duration: 0.22)) {
+                if tab == .projects { projectsChartsShown.toggle() } else { collapsed.toggle() }
+            }
         } label: {
             Label {
                 Text("Graphs")
             } icon: {
                 Image(systemName: "chart.bar.xaxis")
-                    .foregroundStyle(collapsed ? Color.secondary : Color.accentColor)
+                    .foregroundStyle(isHidden ? Color.secondary : Color.accentColor)
             }
         }
         .keyboardShortcut("g", modifiers: [.command, .option])
-        .help(collapsed ? "Show Graphs (⌥⌘G)" : "Hide Graphs (⌥⌘G)")
-        .accessibilityValue(collapsed ? "Hidden" : "Shown")
+        .help(isHidden ? "Show Graphs (⌥⌘G)" : "Hide Graphs (⌥⌘G)")
+        .accessibilityValue(isHidden ? "Hidden" : "Shown")
     }
 }
 

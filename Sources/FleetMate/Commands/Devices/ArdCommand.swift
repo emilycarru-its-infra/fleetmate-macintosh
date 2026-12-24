@@ -87,6 +87,10 @@ struct ArdTargetOptions: ParsableArguments {
 /// Shared SSH execution logic used by all leaf ARD subcommands.
 enum ArdRunner {
     static func run(script: String, targeting: ArdTargetOptions) async throws {
+        if let message = RunText.refusal(for: script) {
+            print("[ERROR] \(message)".red)
+            throw ExitCode.failure
+        }
         let config = try FleetMateConfig.load()
 
         guard config.isSecureShellConfigured else {

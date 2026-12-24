@@ -29,8 +29,10 @@ struct DeviceCommand: AsyncParsableCommand {
         // Initialize services
         let reportMate = config.isReportMateConfigured ? 
             ReportMateService(config: config) : nil
-        let snipe = config.isSnipeConfigured ?
-            SnipeService(config: config) : nil
+        // The selected inventory backend: Snipe-IT, or Ledgine.
+        let inventory: InventoryAssetSource? = config.isInventoryConfigured ?
+            InventoryAssetSources.make(config: config) : nil
+        let inventoryName = config.selectedInventoryBackend.displayName
         
         var deviceInfo = DeviceInfo()
         deviceInfo.query = query
@@ -51,18 +53,9 @@ struct DeviceCommand: AsyncParsableCommand {
             }
         }
         
-        // Query Snipe-IT
-        if let snipeService = snipe {
-            // Try by serial first
-            if let asset = try await snipeService.getAssetBySerial(query) {
-                deviceInfo.snipeAsset = asset
-            } else if let asset = try await snipeService.getAssetByTag(query) {
-                deviceInfo.snipeAsset = asset
-            } else {
-                // Search by name
-                let assets = try await snipeService.getAssets(search: query)
-                deviceInfo.snipeAsset = assets.first
-            }
+        // Query the inventory: serial, then asset tag, then name.
+        if let inventory {
+            deviceInfo.snipeAsset = try await InventoryAssetLookup.find(query, in: inventory)
         }
         
         // Check if we found anything
@@ -74,10 +67,10 @@ struct DeviceCommand: AsyncParsableCommand {
             } else {
                 print("  • ReportMate: Not configured".yellow)
             }
-            if snipe != nil {
-                print("  • Snipe-IT: No asset matching '\(query)'")
+            if inventory != nil {
+                print("  • \(inventoryName): No asset matching '\(query)'")
             } else {
-                print("  • Snipe-IT: Not configured".yellow)
+                print("  • \(inventoryName): Not configured".yellow)
             }
             print("")
             throw ExitCode.failure
@@ -89,11 +82,11 @@ struct DeviceCommand: AsyncParsableCommand {
             let data = try encoder.encode(deviceInfo)
             print(String(data: data, encoding: .utf8) ?? "{}")
         } else {
-            printDeviceInfo(deviceInfo)
+            printDeviceInfo(deviceInfo, inventoryName: inventoryName)
         }
     }
     
-    private func printDeviceInfo(_ info: DeviceInfo) {
+    private func printDeviceInfo(_ info: DeviceInfo, inventoryName: String) {
         print("\n" + "═══════════════════════════════════════════════════════".bold)
         
         // Header with device name
@@ -133,7 +126,7 @@ struct DeviceCommand: AsyncParsableCommand {
         
         // Snipe-IT info
         if let snipe = info.snipeAsset {
-            print("" + "Snipe-IT".bold.cyan)
+            print("" + inventoryName.bold.cyan)
             print("   Asset Tag:".lightBlue + "    \(snipe.assetTag ?? "N/A")")
             print("   Name:".lightBlue + "         \(snipe.name ?? "N/A")")
             print("   Serial:".lightBlue + "       \(snipe.serial ?? "N/A")")

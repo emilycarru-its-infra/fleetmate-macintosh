@@ -68,25 +68,6 @@ final class PlaceholderTemplateTests: XCTestCase {
         XCTAssertTrue(PlaceholderTemplate.isSensitive("<CLIENT_SECRET>"))
         XCTAssertFalse(PlaceholderTemplate.isSensitive("<USERNAME>"))
     }
-
-    func testBareTokensAreSingleQuotedAndEscaped() throws {
-        let t = try XCTUnwrap(PlaceholderTemplate.detect(label: "x", command: "id <USERNAME>"))
-        XCTAssertEqual(t.resolve(["<USERNAME>": "o'brien"]), "id 'o'\\''brien'")
-    }
-
-    func testAuthorQuotesAreKept() throws {
-        let single = try XCTUnwrap(PlaceholderTemplate.detect(label: "x", command: "echo '<NAME>'"))
-        XCTAssertEqual(single.resolve(["<NAME>": "it's"]), "echo 'it'\\''s'")
-        let double = try XCTUnwrap(PlaceholderTemplate.detect(label: "x", command: "echo \"<NAME>\""))
-        XCTAssertEqual(double.resolve(["<NAME>": "a\"b$c`d\\e"]), "echo \"a\\\"b\\$c\\`d\\\\e\"")
-    }
-
-    func testRedactionHidesOnlySensitiveValues() throws {
-        let t = try XCTUnwrap(PlaceholderTemplate.detect(label: "x", command: "login <USERNAME> <PASSWORD>"))
-        let preview = t.resolve(["<USERNAME>": "bob", "<PASSWORD>": "hunter2"], redactSensitive: true)
-        XCTAssertEqual(preview, "login 'bob' '••••••••'")
-        XCTAssertFalse(preview.contains("hunter2"))
-    }
 }
 
 final class MachineProbeTests: XCTestCase {

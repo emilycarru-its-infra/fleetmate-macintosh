@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// The result of running a child process to completion.
@@ -5,15 +6,18 @@ public struct ProcessOutput: Sendable {
     public let stdout: String
     public let stderr: String
     public let exitCode: Int32
+    /// True when the process was stopped for running past its time limit.
+    public let timedOut: Bool
 
     /// True when the process ran and exited 0. A process that never launched
     /// reports `exitCode == -1` with the reason in `stderr`.
     public var succeeded: Bool { exitCode == 0 }
 
-    public init(stdout: String, stderr: String, exitCode: Int32) {
+    public init(stdout: String, stderr: String, exitCode: Int32, timedOut: Bool = false) {
         self.stdout = stdout
         self.stderr = stderr
         self.exitCode = exitCode
+        self.timedOut = timedOut
     }
 }
 
@@ -34,6 +38,13 @@ public struct ProcessOutput: Sendable {
 /// stderr concurrently — reading them in sequence deadlocks whenever a child
 /// writes more than a pipe buffer (~64 KB) to the stream that is read second.
 public enum ProcessRunner {
+
+    /// Limit for an unattended `az` call. A healthy one answers in seconds; a
+    /// stuck token request keeps allocating memory until something stops it.
+    public static let azTimeout: Duration = .seconds(30)
+
+    /// How long a process gets to exit after SIGTERM before SIGKILL.
+    private static let terminationGrace: DispatchTimeInterval = .seconds(2)
 
     /// Directories a GUI app's inherited `PATH` is missing.
     static let toolDirectories = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
@@ -59,11 +70,14 @@ public enum ProcessRunner {
     /// - Parameter inheritStandardInput: pass true only for a genuinely
     ///   interactive tool run from the CLI (`az login` prompting in a terminal).
     ///   A GUI app must leave this false so a child can never block on input.
+    /// - Parameter timeout: stops the process and everything it started once
+    ///   this passes, and reports `timedOut`. Nil waits forever.
     public static func runSync(
         _ executable: String,
         _ arguments: [String],
         environment: [String: String]? = nil,
-        inheritStandardInput: Bool = false
+        inheritStandardInput: Bool = false,
+        timeout: Duration? = nil
     ) -> ProcessOutput {
         let resolved = resolve(executable)
         let process = Process()
@@ -87,9 +101,12 @@ public enum ProcessRunner {
 
         // The whole point of this type: the read ends close on every exit path,
         // including the launch failure below.
+        var readersFinished = true
         defer {
-            try? out.fileHandleForReading.close()
-            try? err.fileHandleForReading.close()
+            if readersFinished {
+                try? out.fileHandleForReading.close()
+                try? err.fileHandleForReading.close()
+            }
         }
 
         do {
@@ -108,23 +125,73 @@ public enum ProcessRunner {
             )
         }
 
-        var outData = Data()
-        var errData = Data()
+        let outData = Collected(), errData = Collected()
         let group = DispatchGroup()
         DispatchQueue.global(qos: .userInitiated).async(group: group) {
-            outData = out.fileHandleForReading.readDataToEndOfFile()
+            outData.data = out.fileHandleForReading.readDataToEndOfFile()
         }
         DispatchQueue.global(qos: .userInitiated).async(group: group) {
-            errData = err.fileHandleForReading.readDataToEndOfFile()
+            errData.data = err.fileHandleForReading.readDataToEndOfFile()
+        }
+        if let timeout, group.wait(timeout: .now() + timeout.dispatchInterval) == .timedOut {
+            readersFinished = stop(process, draining: group)
+            if !readersFinished {
+                // Something outside the process tree still holds a pipe. Its
+                // reader owns the descriptors until then.
+                group.notify(queue: .global(qos: .utility)) {
+                    try? out.fileHandleForReading.close()
+                    try? err.fileHandleForReading.close()
+                }
+            }
+            process.waitUntilExit()
+            let status = process.terminationStatus
+            return ProcessOutput(
+                stdout: "",
+                stderr: "\(executable) did not finish within \(timeout.components.seconds) seconds and was stopped",
+                exitCode: status == 0 ? SIGTERM : status,
+                timedOut: true
+            )
         }
         group.wait()
         process.waitUntilExit()
 
         return ProcessOutput(
-            stdout: String(decoding: outData, as: UTF8.self),
-            stderr: String(decoding: errData, as: UTF8.self),
+            stdout: String(decoding: outData.data, as: UTF8.self),
+            stderr: String(decoding: errData.data, as: UTF8.self),
             exitCode: process.terminationStatus
         )
+    }
+
+    /// Bytes read from one stream, written by its reader before the group is left.
+    private final class Collected: @unchecked Sendable {
+        var data = Data()
+    }
+
+    /// Stops `process` and its descendants: SIGTERM, then SIGKILL after a short
+    /// grace. A tool is often a shell script around the real program, and
+    /// stopping only the script would leave that program running. Returns
+    /// whether both output streams reached their end.
+    private static func stop(_ process: Process, draining group: DispatchGroup) -> Bool {
+        let tree = [process.processIdentifier] + descendants(of: process.processIdentifier)
+        for pid in tree { kill(pid, SIGTERM) }
+        if group.wait(timeout: .now() + terminationGrace) == .success, !process.isRunning { return true }
+        for pid in tree { kill(pid, SIGKILL) }
+        return group.wait(timeout: .now() + terminationGrace) == .success
+    }
+
+    /// Every process started, directly or not, by `parent`.
+    private static func descendants(of parent: pid_t) -> [pid_t] {
+        var found: [pid_t] = []
+        var pending = [parent]
+        while let next = pending.popLast() {
+            var children = [pid_t](repeating: 0, count: 256)
+            let count = proc_listchildpids(next, &children, Int32(children.count * MemoryLayout<pid_t>.stride))
+            guard count > 0 else { continue }
+            let pids = children.prefix(Int(count)).filter { $0 > 0 }
+            found += pids
+            pending += pids
+        }
+        return found
     }
 
     /// `runSync` moved off the calling thread, so an actor or the main queue is
@@ -133,14 +200,16 @@ public enum ProcessRunner {
         _ executable: String,
         _ arguments: [String],
         environment: [String: String]? = nil,
-        inheritStandardInput: Bool = false
+        inheritStandardInput: Bool = false,
+        timeout: Duration? = nil
     ) async -> ProcessOutput {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(returning: runSync(
                     executable, arguments,
                     environment: environment,
-                    inheritStandardInput: inheritStandardInput
+                    inheritStandardInput: inheritStandardInput,
+                    timeout: timeout
                 ))
             }
         }
@@ -157,5 +226,11 @@ public enum ProcessRunner {
         guard result.succeeded else { return nil }
         let trimmed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+private extension Duration {
+    var dispatchInterval: DispatchTimeInterval {
+        .milliseconds(Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000))
     }
 }

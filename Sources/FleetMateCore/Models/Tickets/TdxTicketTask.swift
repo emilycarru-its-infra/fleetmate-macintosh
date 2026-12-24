@@ -129,13 +129,14 @@ public struct TdxTaskUpdate: Encodable, Sendable {
     public let percentComplete: Int?
     public let comments: String
     public let isPrivate: Bool
-    public let isRichHtml = false
+    public let isRichHtml: Bool
     public let notify: [String] = []
 
-    public init(percentComplete: Int? = nil, comments: String = "", isPrivate: Bool = false) {
+    public init(percentComplete: Int? = nil, comments: String = "", isPrivate: Bool = false, isRichHtml: Bool = false) {
         self.percentComplete = percentComplete
         self.comments = comments
         self.isPrivate = isPrivate
+        self.isRichHtml = isRichHtml
     }
 
     public func validate() throws {

@@ -27,17 +27,16 @@ let package = Package(
         // 1.12 added Metal shaders, which the Command Line Tools cannot compile.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.11.2"..<"1.12.0"),
         // The agent terminal: lane sidebar, terminals, status feed and dock.
-        // Pinned to a commit on AgentsMate's main; agentsmate-sync.yml moves
-        // this revision whenever AgentsMate's main moves and FleetMate still
-        // builds and tests.
-        .package(url: "https://github.com/focusedsystems/agentsmate.git", revision: "9669e309efae6869d7280ef9358cd9b8877b40e4"),
+        // Pinned to a commit on AgentsMate's main. A pin pull
+        // request moves it and DevMate's together.
+        .package(url: "https://github.com/focusedsystems/agentsmate.git", revision: "f7a6896646425f9e7bec38073de42d9266d79b28"),
         // The run view: stages, jobs and steps with the selected step's log,
         // and the approval card. Pinned to a commit on DevMate's main.
-        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "ba78e88a507c56d47f31ebd827b9def2f70d7215"),
+        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "2f704be2fc1c13f814bb887cc5840fa924972fbe"),
         // The Reporting tab is the ReportMate app's own dashboard. Pinned to a
         // commit on ReportMate's main; reportmate-sync.yml moves this revision
         // whenever ReportMate's main moves and FleetMate still builds and tests.
-        .package(url: "https://github.com/reportmate/reportmate-app-swift.git", revision: "c208e711f6d852130c6e869a51fa5089fc840aa6"),
+        .package(url: "https://github.com/reportmate/reportmate-app-swift.git", revision: "714d89499df3fb1f5f5609c4636b2d08bbfbd83e"),
     ],
     targets: [
         // Shared library with services, models, and config
@@ -70,10 +69,12 @@ let package = Package(
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "AgentsMate", package: "agentsmate"),
+                .product(name: "AgentsMateChanges", package: "agentsmate"),
                 .product(name: "AgentsMateStatus", package: "agentsmate"),
                 .product(name: "DevMateCore", package: "devmate"),
                 .product(name: "DevMateAzure", package: "devmate"),
                 .product(name: "DevMateGitHub", package: "devmate"),
+                .product(name: "DevMateGitea", package: "devmate"),
                 .product(name: "DevMateUI", package: "devmate"),
                 .product(name: "ReportMateUI", package: "reportmate-app-swift"),
                 .product(name: "ReportMateKit", package: "reportmate-app-swift"),
@@ -84,6 +85,12 @@ let package = Package(
             name: "FleetMateTests",
             dependencies: ["FleetMateCore"],
             path: "Tests/FleetMateTests"
+        ),
+        // App-level behaviour that lives in the SwiftUI target.
+        .testTarget(
+            name: "FleetMateAppTests",
+            dependencies: ["FleetMateApp"],
+            path: "Tests/FleetMateAppTests"
         ),
     ]
 )

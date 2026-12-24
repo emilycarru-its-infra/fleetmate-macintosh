@@ -348,7 +348,7 @@ struct ValidateSubcommand: AsyncParsableCommand {
     @Flag(name: .shortAndLong, help: "Test all configured services")
     var all: Bool = false
     
-    @Option(name: .shortAndLong, help: "Specific service to test (reportmate, snipe, graph, devops, tdx)")
+    @Option(name: .shortAndLong, help: "Specific service to test (reportmate, snipe, ledgine, graph, devops, tdx)")
     var service: String?
     
     func run() async throws {
@@ -356,8 +356,10 @@ struct ValidateSubcommand: AsyncParsableCommand {
         
         let config = try FleetMateConfig.load()
         
+        // The inventory checked is the selected one: Snipe-IT, or Ledgine.
+        let inventory = config.usesSnipeInventory ? "snipe" : "ledgine"
         let services = service.map { [$0.lowercased()] } ?? 
-            (all ? ["reportmate", "snipe", "graph", "devops", "tdx"] : ["reportmate", "snipe"])
+            (all ? ["reportmate", inventory, "graph", "devops", "tdx"] : ["reportmate", inventory])
         
         for svc in services {
             switch svc {
@@ -365,6 +367,8 @@ struct ValidateSubcommand: AsyncParsableCommand {
                 await validateReportMate(config: config)
             case "snipe":
                 await validateSnipe(config: config)
+            case "ledgine", "cellarum":
+                await validateLedgine(config: config)
             case "graph":
                 await validateGraph(config: config)
             case "devops":
@@ -396,8 +400,28 @@ struct ValidateSubcommand: AsyncParsableCommand {
         }
     }
     
+    private func validateLedgine(config: FleetMateConfig) async {
+        print("Ledgine: ", terminator: "")
+
+        guard config.isLedgineConfigured else {
+            print("[ERROR] Not configured (cellarum_url and cellarum_oidc_audience)".red)
+            return
+        }
+
+        do {
+            let who = try await LedgineInventoryService(config: config).signedInPerson()
+            print("[ok] Connected as \(who ?? "the signed-in operator")".green)
+        } catch {
+            print("[ERROR] Failed: \(error.localizedDescription)".red)
+        }
+    }
+
     private func validateSnipe(config: FleetMateConfig) async {
         print("Snipe-IT: ", terminator: "")
+        if let message = SnipeService.notSelectedMessage(config) {
+            print(message.yellow)
+            return
+        }
         
         guard config.snipeApiKey != nil else {
             print("[ERROR] Not configured".red)

@@ -197,14 +197,16 @@ struct AssetsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if appState.config.isSnipeConfigured { InventoryWidgetsSection(metrics: appState.widgetMetrics) }
+            if appState.config.isInventoryConfigured { InventoryWidgetsSection(metrics: appState.widgetMetrics) }
             // Content
-            if !appState.config.isSnipeConfigured {
+            if !appState.config.isInventoryConfigured {
                 VStack {
                     ContentUnavailableView(
                         "Not Configured",
                         systemImage: "gear.badge.xmark",
-                        description: Text("Snipe-IT is not configured. Set SNIPE_URL and SNIPE_API_KEY in your config.")
+                        description: Text(appState.config.usesSnipeInventory
+                            ? "Snipe-IT is not configured. Set SNIPE_URL and SNIPE_API_KEY in your config."
+                            : "Ledgine is not configured. Set cellarum_url and cellarum_oidc_audience in your config.")
                     )
                     Spacer()
                 }
@@ -225,7 +227,7 @@ struct AssetsView: View {
                     ContentUnavailableView(
                         "No Assets",
                         systemImage: "tray",
-                        description: Text("No assets found in Snipe-IT.")
+                        description: Text("No assets found in \(appState.inventorySource.backend.displayName).")
                     )
                     Spacer()
                 }
@@ -242,7 +244,7 @@ struct AssetsView: View {
                             Divider()
                             AssetDetailSidebar(
                                 asset: asset,
-                                snipeUrl: appState.config.snipeUrl,
+                                inventory: appState.inventorySource,
                                 snipeService: appState.snipeService,
                                 onClose: { selectedAsset = nil; selectedAssetIds = [] },
                                 onReAllocate: { showReAllocateSheet = true },
@@ -285,7 +287,7 @@ struct AssetsView: View {
             consumeAssetLink()
         }
         .sheet(isPresented: $showReAllocateSheet) {
-            if let asset = selectedAsset {
+            if let asset = selectedAsset, appState.inventorySource.capabilities.reallocate {
                 ReAllocateSheet(
                     asset: asset,
                     snipeService: appState.snipeService,
@@ -432,9 +434,9 @@ struct AssetsView: View {
                                 .contextMenu {
                                     let targets = selectedAssetIds.contains(asset.id)
                                         ? filteredAssets.filter { selectedAssetIds.contains($0.id) } : [asset]
-                                    AgentContextMenuItems(targets.map { AgentContext.asset($0, webBase: appState.config.snipeUrl) })
+                                    AgentContextMenuItems(targets.map { AgentContext.asset($0, webBase: appState.inventoryWebBase, backend: appState.inventorySource.backend) })
                                 }
-                                .agentContextDrag { .asset(asset, webBase: appState.config.snipeUrl) }
+                                .agentContextDrag { .asset(asset, webBase: appState.inventoryWebBase, backend: appState.inventorySource.backend) }
                                 Divider().padding(.leading, 8)
                             }
                         }
@@ -579,7 +581,7 @@ struct AssetsView: View {
         guard !appState.cachedAssets.isEmpty else { return }
         appState.navigateToAssetId = nil
         Task {
-            if let fetched = try? await appState.snipeService.getAsset(id: id) {
+            if let fetched = try? await appState.inventorySource.fetchAsset(id: id) {
                 open(fetched)
             }
         }
@@ -608,8 +610,8 @@ struct AssetsView: View {
     }
 
     private func loadAllAssets() {
-        guard appState.config.isSnipeConfigured else { 
-            print("[AssetsView] Snipe not configured")
+        guard appState.config.isInventoryConfigured else { 
+            print("[AssetsView] Inventory not configured")
             return 
         }
 
@@ -619,7 +621,7 @@ struct AssetsView: View {
             defer { isLoading = false }
 
             do {
-                let fetchedAssets = try await appState.snipeService.getAllAssets()
+                let fetchedAssets = try await appState.inventorySource.fetchAllAssets()
                 print("[AssetsView] Loaded \(fetchedAssets.count) assets")
                 appState.updateAssetsCache(fetchedAssets)
             } catch {
@@ -700,7 +702,10 @@ enum AssetDetailPane: String {
 struct AssetDetailSidebar: View {
     @EnvironmentObject private var appState: AppState
     let asset: SnipeAsset
-    let snipeUrl: String?
+    /// The selected backend: reads, history and field edits go here.
+    let inventory: InventoryAssetSource
+    /// Snipe-IT's own extras (status labels, field options, status change),
+    /// used only while Snipe-IT is the selected backend.
     let snipeService: SnipeService
     let onClose: () -> Void
     let onReAllocate: () -> Void
@@ -758,27 +763,31 @@ struct AssetDetailSidebar: View {
                     .controlSize(.small)
                     .fixedSize()
 
-                    AgentContextButton(.asset(asset, webBase: snipeUrl))
+                    AgentContextButton(.asset(asset, webBase: appState.inventoryWebBase, backend: inventory.backend))
 
                     if asset.assignedTo != nil || asset.statusLabel?.statusMeta == "deployable" {
+                        // Shown but disabled where the backend cannot do it
+                        // from FleetMate, so it is clear the action exists.
                         Button(action: onReAllocate) {
                             Label("Re-Allocate", systemImage: "person.2.arrow.trianglehead.counterclockwise")
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
+                        .disabled(!inventory.capabilities.reallocate)
+                        .help(inventory.capabilities.reallocate
+                              ? "Check the asset in and out to another person"
+                              : "Re-allocation is not available from FleetMate on \(inventory.backend.displayName) yet")
                     }
-                    if let snipeUrl = snipeUrl, let assetId = Optional(asset.id) {
+                    if let url = inventory.webUrl(forAssetId: asset.id) {
                         Button(action: {
-                            if let url = URL(string: "\(snipeUrl)/hardware/\(assetId)") {
-                                NSWorkspace.shared.open(url)
-                            }
+                            NSWorkspace.shared.open(url)
                         }) {
-                            Label("Open in Snipe-IT", systemImage: "globe")
+                            Label("Open in \(inventory.backend.displayName)", systemImage: "globe")
                                 .labelStyle(.iconOnly)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .help("Open in Snipe-IT")
+                        .help("Open in \(inventory.backend.displayName)")
                     }
                     Button(action: onClose) {
                         Label("Close", systemImage: "xmark")
@@ -841,7 +850,7 @@ struct AssetDetailSidebar: View {
             Divider()
 
             if pane == .history {
-                AssetHistoryView(assetId: asset.id, snipeService: snipeService)
+                AssetHistoryView(assetId: asset.id, inventory: inventory)
                     .frame(maxHeight: .infinity)
             } else {
             // Scrollable detail, in priority order: state and people first,
@@ -1270,24 +1279,30 @@ struct AssetDetailSidebar: View {
                 value: value ?? "",
                 copyable: copyable,
                 mono: mono,
-                editKey: editKey,
+                editKey: editable(editKey),
                 // Snipe's field type decides the editor: a listbox edits as
                 // the dropdown it is on the web, not as free text.
                 options: editKey.flatMap { fieldListboxOptions[$0] },
                 labelWidth: labelWidth,
-                onSave: editKey == nil ? nil : { key, newValue in
+                onSave: editable(editKey) == nil ? nil : { key, newValue in
                     await saveField(key, newValue)
                 }
             )
         }
     }
 
+    /// The edit key when the selected backend can write that field.
+    private func editable(_ key: String?) -> String? {
+        guard let key, inventory.capabilities.editFields else { return nil }
+        if inventory.backend == .snipe { return key }
+        return LedgineAssetMapping.canEdit(field: key) ? key : nil
+    }
+
     /// PATCH one field; returns an error message or nil on success.
     private func saveField(_ apiField: String, _ value: String) async -> String? {
         do {
-            let response = try await snipeService.patchAssetField(assetId: asset.id, apiField: apiField, value: value)
-            if response.status == "error" {
-                return response.messages ?? "Update failed"
+            if let message = try await inventory.updateField(assetId: asset.id, field: apiField, value: value) {
+                return message
             }
             onSaved()
             return nil
@@ -1312,6 +1327,13 @@ struct AssetDetailSidebar: View {
     }
 
     private func loadDropdownOptions() async {
+        // Status labels and field options are Snipe-IT's; with another
+        // backend the status shows read-only and fields edit as text.
+        guard inventory.capabilities.changeStatus || inventory.capabilities.fieldOptions else {
+            loadedStatusLabels = []
+            fieldListboxOptions = [:]
+            return
+        }
         do {
             loadedStatusLabels = try await snipeService.getStatusLabels()
         } catch {

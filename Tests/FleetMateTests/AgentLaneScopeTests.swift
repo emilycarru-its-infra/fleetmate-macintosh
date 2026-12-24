@@ -97,4 +97,17 @@ final class AgentLaneScopeTests: XCTestCase {
         XCTAssertFalse(scope.contains(directory: "C:/Lanes", host: nil), "that folder is on the other host")
         XCTAssertTrue(scope.contains(directory: "C:/Repos/App/.worktrees/a", host: "win"))
     }
+
+    func testCountsTheSessionsAWorkspaceWouldListHere() {
+        let scope = AgentLaneScope(repositories: ["\(home)/Code/Devices/Fleet"], exact: ["\(home)/.fleetmate"])
+        let repos = TerminalWorkspace(name: "Repos", sections: [
+            .init(name: "Devices", sessions: [.init(directory: "\(home)/Code/Devices/Fleet"), .init(directory: nil)]),
+            .init(name: "Cloud", sessions: [.init(directory: "\(home)/Code/Cloud/Portal")]),
+        ])
+        XCTAssertEqual(scope.listedSessionCount(in: repos), 1)
+        let elsewhere = TerminalWorkspace(name: "Repos", sections: [
+            .init(name: "Cloud", sessions: [.init(directory: "\(home)/Code/Cloud/Portal")]),
+        ])
+        XCTAssertEqual(scope.listedSessionCount(in: elsewhere), 0, "a regenerate that lists nothing here is refused")
+    }
 }

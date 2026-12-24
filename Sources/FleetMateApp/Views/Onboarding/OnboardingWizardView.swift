@@ -70,7 +70,11 @@ class OnboardingWizardState: ObservableObject {
 
     // Connectors each selected module needs.
     var enableGraph: Bool { selectedModules.contains(.devices) || selectedModules.contains(.identity) }
-    var enableSnipe: Bool { selectedModules.contains(.inventory) }
+    /// The inventory backend the managed settings select. Ledgine needs no
+    /// setup step: it signs in with the operator's own account.
+    @Published var inventoryBackend: InventoryBackend = .snipe
+    var enableSnipe: Bool { selectedModules.contains(.inventory) && inventoryBackend == .snipe }
+    var enableLedgine: Bool { selectedModules.contains(.inventory) && inventoryBackend == .cellarum }
     var enableTdx: Bool { selectedModules.contains(.tickets) }
     var enableDevOps: Bool { selectedModules.contains(.projects) }
     var enableManage: Bool { selectedModules.contains(.manage) }
@@ -392,8 +396,9 @@ struct OnboardingWizardView: View {
         }
         .frame(width: 600, height: 500)
         .onAppear {
+            wizardState.inventoryBackend = appState.config.selectedInventoryBackend
             let hasExistingConfig = appState.config.isGraphConfigured ||
-                                    appState.config.isSnipeConfigured ||
+                                    appState.config.isInventoryConfigured ||
                                     appState.config.isTdxConfigured ||
                                     appState.config.isDevOpsConfigured
             if hasExistingConfig {

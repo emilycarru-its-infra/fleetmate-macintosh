@@ -306,7 +306,10 @@ public actor GitHubPullRequestService {
                 )
             },
             files: diffFiles,
-            truncated: files.count >= 100
+            truncated: files.count >= 100,
+            headSHA: pr.head?.sha,
+            baseRef: pr.base?.ref,
+            baseSHA: pr.base?.sha
         )
     }
 
@@ -546,11 +549,16 @@ public actor GitHubPullRequestService {
         )
     }
 
-    public func merge(owner: String, repo: String, number: Int, method: PullRequestMergeMethod) async throws {
+    /// Merges the pull request. With `headSHA`, GitHub refuses the merge if
+    /// the head has moved since it was read.
+    public func merge(owner: String, repo: String, number: Int, method: PullRequestMergeMethod,
+                      headSHA: String? = nil) async throws {
+        var body: [String: Any] = ["merge_method": method.rawValue]
+        if let headSHA, !headSHA.isEmpty { body["sha"] = headSHA }
         _ = try await client.executeREST(
             method: "PUT",
             path: "/repos/\(owner)/\(repo)/pulls/\(number)/merge",
-            body: ["merge_method": method.rawValue]
+            body: body
         )
         dbg.info("GitHub merged \(owner)/\(repo)#\(number) via \(method.rawValue)", category: "github")
     }
@@ -651,6 +659,12 @@ public actor GitHubPullRequestService {
 
     private struct RestPullRequest: Decodable {
         let body: String?
+        let head: Ref?
+        let base: Ref?
+        struct Ref: Decodable {
+            let ref: String?
+            let sha: String?
+        }
     }
 
     private struct RestCommit: Decodable {

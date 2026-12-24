@@ -1,5 +1,6 @@
 import SwiftUI
 import AgentsMate
+import AgentsMateChanges
 import AppKit
 import FleetMateCore
 import DevMateUI
@@ -64,6 +65,7 @@ struct FleetMateCommands: Commands {
     /// Forward and Find act on it.
     @FocusedValue(\.runDetailModel) private var runDetail
     @Environment(\.openWindow) private var openWindow
+    @ObservedObject private var editorFocus = TicketEditorFocus.shared
     @AppStorage(AppFontScale.storageKey) private var fontScale: Double = AppFontScale.default
     @AppStorage(DiffLayout.storageKey) private var diffLayout: DiffLayout = .split
 
@@ -80,11 +82,12 @@ struct FleetMateCommands: Commands {
     /// A run's outline is on screen, so Back and Forward step through what was
     /// read there before they leave the tab.
     private var runDetailHasKeyboard: Bool {
-        runDetail != nil && appState.selectedTab == .development && appState.development.segment == .pipelines
+        runDetail != nil && appState.selectedTab == .development && appState.devMate.development.segment == .pipelines
     }
 
     var body: some Commands {
         RunDetailCommands(navigation: false)
+        TicketFormatCommands()
         CommandGroup(after: .appSettings) {
             Button("Sign In to TeamDynamix…") { appState.signInToTdxInteractively() }
                 .disabled(!appState.config.isTdxConfigured)
@@ -108,7 +111,7 @@ struct FleetMateCommands: Commands {
             Divider()
 
             Button("Find") {
-                if let runDetail, appState.selectedTab == .development, appState.development.segment == .pipelines,
+                if let runDetail, appState.selectedTab == .development, appState.devMate.development.segment == .pipelines,
                    runDetail.selection != nil {
                     runDetail.requestFind()
                 } else {
@@ -117,8 +120,14 @@ struct FleetMateCommands: Commands {
             }
                 .keyboardShortcut("f", modifiers: .command)
                 .disabled(!hasSearchField && runDetail?.selection == nil)
-            Button("Search Everything") { appState.globalSearchFocusRequest += 1 }
-                .keyboardShortcut("k", modifiers: .command)
+            // Command-K is Link while a rich text editor has the keyboard, so
+            // Search Everything gives it up for that time.
+            if editorFocus.richActive {
+                Button("Search Everything") { appState.globalSearchFocusRequest += 1 }
+            } else {
+                Button("Search Everything") { appState.globalSearchFocusRequest += 1 }
+                    .keyboardShortcut("k", modifiers: .command)
+            }
         }
 
         if !AppEdition.current.isTicketsOnly {
@@ -190,20 +199,8 @@ struct FleetMateCommands: Commands {
                 Divider()
             }
 
-            if !AppEdition.current.isTicketsOnly {
-                Menu("Sort Queries By") {
-                    QuerySortMenuItems()
-                }
-                .disabled(selectedTab != .projects || !appState.config.isDevOpsConfigured)
-                // Development › Pulls grouped by repository. The model lives on
-                // AppState, so these act on it directly.
-                Button("Expand All Groups") { appState.development.setAllPullGroups(collapsed: false) }
-                    .disabled(selectedTab != .development)
-                Button("Collapse All Groups") { appState.development.setAllPullGroups(collapsed: true) }
-                    .disabled(selectedTab != .development)
-
-                Divider()
-            }
+            // Sorting queries and expanding pull groups are in DevMate's
+            // Projects and Development menus.
 
             Button("Show Filters") { appState.perform(.toggleFilters) }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
@@ -214,8 +211,16 @@ struct FleetMateCommands: Commands {
 
             Divider()
 
-            Button("Refresh") { appState.perform(.refresh) }
+            // Projects has its own Refresh (⌘R) in its menu.
+            Button("Refresh") {
+                if selectedTab == .development {
+                    Task { await appState.devMate.development.loadAll(force: true) }
+                } else {
+                    appState.perform(.refresh)
+                }
+            }
                 .keyboardShortcut("r", modifiers: .command)
+                .disabled(selectedTab == .projects)
 
             Divider()
 
@@ -262,6 +267,9 @@ struct FleetMateCommands: Commands {
         // moving between them, and the selected one's own menu. Back and
         // Forward, ⌘1–⌘9 and text size stay with the app's own commands above.
         if !AppEdition.current.isTicketsOnly {
+            // View › Show Changes (⌥⌘I), for the Changes column in Agents mode.
+            AgentChangesCommands()
+
             // Agents mode on ⇧⌘A is bound here, once: the switcher's Agents segment
             // carries no shortcut of its own.
             AgentLaneCommands(store: lanes, menuTitle: "Agent", labels: AgentTerminalStore.labels,
@@ -280,13 +288,13 @@ struct FleetMateCommands: Commands {
     private var newItemTitle: String {
         switch selectedTab {
         case .tickets:  "New Ticket…"
-        case .projects: "New Work Item…"
         default:        "New"
         }
     }
 
+    /// Projects makes new items from its own menu (⌘N), DevMate's.
     private var canCreateInSelectedTab: Bool {
-        selectedTab == .tickets || selectedTab == .projects
+        selectedTab == .tickets
     }
 
     /// Every tab has a search field — the Dashboard's is the global
@@ -297,9 +305,9 @@ struct FleetMateCommands: Commands {
         [.devices, .inventory, .tickets].contains(selectedTab)
     }
 
-    /// Projects has no filter popover but does have filters to clear.
+    /// Projects clears its filters from its own menu (⇧⌘K), DevMate's.
     private var hasFilters: Bool {
-        hasFilterPanel || selectedTab == .projects
+        hasFilterPanel
     }
 
     private var hasListAndBoard: Bool {

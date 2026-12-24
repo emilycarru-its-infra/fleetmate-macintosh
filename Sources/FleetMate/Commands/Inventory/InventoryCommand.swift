@@ -3,11 +3,11 @@ import FleetMateCore
 import Foundation
 
 /// Backend-neutral inventory operations: the same names reach Snipe-IT today
-/// and Cellarum after the switch, chosen by `inventory_backend`.
+/// and Ledgine (formerly Cellarum) after the switch, chosen by `inventory_backend`.
 struct InventoryCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "inventory",
-        abstract: "Inventory operations on the configured backend (Snipe-IT or Cellarum)",
+        abstract: "Inventory operations on the configured backend (Snipe-IT or Ledgine)",
         discussion: InventoryArguments.help()
     )
 
@@ -46,10 +46,10 @@ struct InventoryArguments: ParsableArguments {
     @Option(help: "Note stored with an uploaded file")
     var notes: String?
 
-    @Option(help: "Cellarum domain holding an uploaded file (files upload on Cellarum)")
+    @Option(help: "Ledgine domain holding an uploaded file (files upload on Ledgine)")
     var domain: String?
 
-    @Option(help: "Use this backend for one call instead of the configured one: snipe or cellarum")
+    @Option(help: "Use this backend for one call instead of the configured one: snipe, or ledgine (also cellarum)")
     var backend: String?
 
     @Option(help: "Path relative to /api/v1 (for the api operation)")
@@ -86,7 +86,7 @@ struct InventoryArguments: ParsableArguments {
     }
 
     static func help() -> String {
-        var lines = ["Operations (S = Snipe-IT, C = Cellarum):"]
+        var lines = ["Operations (S = Snipe-IT, C = Ledgine):"]
         var lastGroup = ""
         for route in routes {
             if route.group != lastGroup {
@@ -103,15 +103,15 @@ struct InventoryArguments: ParsableArguments {
         lines.append("")
         lines.append("Also: backend (which system is active), operations [--json] (routes on the active backend),")
         lines.append("and api --method M --api-path P for any endpoint outside the named operations.")
-        lines.append("Set inventory_backend: cellarum to move every operation to Cellarum.")
+        lines.append("Set inventory_backend: ledgine (or cellarum) to move every operation to Ledgine.")
         return lines.joined(separator: "\n")
     }
 
     func run() async throws {
         let config = try FleetMateConfig.load()
         let selected = try backend.map { name -> InventoryBackend in
-            guard let value = InventoryBackend(rawValue: name.lowercased()) else {
-                throw ValidationError("--backend is snipe or cellarum.")
+            guard let value = InventoryBackend.parse(name) else {
+                throw ValidationError("--backend is snipe, or ledgine (also written cellarum).")
             }
             return value
         } ?? InventoryBackend.configured(config)
@@ -242,9 +242,9 @@ struct InventoryArguments: ParsableArguments {
             throw ValidationError("--record is one of: \(inventoryRecordKinds.keys.sorted().joined(separator: ", ")).")
         }
         if api.backend == .cellarum {
-            guard names.cellarum != "-" else { throw ValidationError("Cellarum keeps no files on a \(kind).") }
+            guard names.cellarum != "-" else { throw ValidationError("Ledgine keeps no files on a \(kind).") }
             if domain == nil && !["model", "supplier", "person"].contains(kind) {
-                throw ValidationError("Cellarum needs --domain for a file on a \(kind).")
+                throw ValidationError("Ledgine needs --domain for a file on a \(kind).")
             }
         }
         let response = try await api.upload(
@@ -277,7 +277,7 @@ struct InventoryArguments: ParsableArguments {
         }
         let holdingDomain = domain ?? text("domain_id")
         if api.backend == .cellarum, holdingDomain == nil {
-            throw ValidationError("Cellarum needs --domain for a file on an asset.")
+            throw ValidationError("Ledgine needs --domain for a file on an asset.")
         }
         let response = try await api.upload(
             file: URL(fileURLWithPath: path), snipeRecord: "hardware", cellarumRecord: "item",

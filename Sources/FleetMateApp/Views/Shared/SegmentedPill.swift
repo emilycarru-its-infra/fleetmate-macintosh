@@ -14,6 +14,8 @@ struct SegmentedPill<Value: Hashable>: View {
     var segmentWidth: CGFloat? = 56
     /// Off, every option stays on show however narrow the window.
     var foldsWhenCompact = true
+    /// An unread count shown after a segment's label; zero shows nothing.
+    var badge: (Value) -> Int = { _ in 0 }
 
     @Namespace private var pillNS
     @Environment(\.compactModuleToolbar) private var compactToolbar
@@ -22,7 +24,7 @@ struct SegmentedPill<Value: Hashable>: View {
         // A narrow window folds a long switch into one pill naming the open
         // segment ("Repos ⌄"), so the window's module tab bar keeps its room.
         if foldsWhenCompact && compactToolbar && options.count > 2 {
-            PillMenu(selection: $selection, options: options, label: label)
+            PillMenu(selection: $selection, options: options, label: label, badge: badge)
         } else {
             segments
         }
@@ -31,11 +33,14 @@ struct SegmentedPill<Value: Hashable>: View {
     private var segments: some View {
         HStack(spacing: 0) {
             ForEach(options, id: \.self) { option in
-                Text(label(option))
-                    .appFont(fixed: 12, weight: selection == option ? .semibold : .regular)
-                    .foregroundStyle(selection == option ? .primary : .secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: 5) {
+                    Text(label(option))
+                        .appFont(fixed: 12, weight: selection == option ? .semibold : .regular)
+                        .foregroundStyle(selection == option ? .primary : .secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if badge(option) > 0 { UnreadBadge(count: badge(option)) }
+                }
                     .padding(.horizontal, segmentWidth == nil ? 12 : 0)
                     .frame(width: segmentWidth, height: 24)
                     .background {
@@ -55,6 +60,7 @@ struct SegmentedPill<Value: Hashable>: View {
                     // UI scripting; expose each segment as a button.
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(label(option))
+                    .accessibilityValue(badge(option) > 0 ? "\(badge(option)) unread" : "")
                     .accessibilityAddTraits(selection == option ? [.isButton, .isSelected] : .isButton)
                     .accessibilityAction { selection = option }
             }
@@ -82,14 +88,19 @@ struct PillMenu<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [Value]
     let label: (Value) -> String
+    var badge: (Value) -> Int = { _ in 0 }
 
     @State private var isPresented = false
+
+    private var totalBadge: Int { options.reduce(0) { $0 + badge($1) } }
 
     var body: some View {
         HStack(spacing: 5) {
             Text(label(selection))
                 .appFont(fixed: 12)
                 .lineLimit(1)
+            // Folded, the open segment's label carries every segment's count.
+            if totalBadge > 0 { UnreadBadge(count: totalBadge) }
             Image(systemName: "chevron.up.chevron.down")
                 .appFont(fixed: 9, weight: .semibold)
                 .foregroundStyle(.secondary)
@@ -101,6 +112,7 @@ struct PillMenu<Value: Hashable>: View {
         .onTapGesture { isPresented.toggle() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label(selection))
+        .accessibilityValue(totalBadge > 0 ? "\(totalBadge) unread" : "")
         .accessibilityHint("Shows the other choices")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { isPresented.toggle() }
@@ -118,6 +130,7 @@ struct PillMenu<Value: Hashable>: View {
                             Text(label(option))
                                 .appFont(fixed: 12)
                             Spacer(minLength: 0)
+                            if badge(option) > 0 { UnreadBadge(count: badge(option)) }
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)

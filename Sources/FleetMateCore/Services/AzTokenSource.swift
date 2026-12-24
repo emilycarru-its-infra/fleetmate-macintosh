@@ -16,7 +16,7 @@ import Foundation
 ///
 /// Each resource is fetched on its own: `az` runs off the actor, so a slow call
 /// for one resource never holds up another, and every call gives up after
-/// `timeout` instead of leaving its caller waiting on a stalled `az`.
+/// `timeout`, stopping the stalled `az` rather than leaving it running.
 public actor AzTokenSource {
     public static let shared = AzTokenSource()
 
@@ -56,8 +56,8 @@ public actor AzTokenSource {
         if let running = inFlight[key] { return try await running.value }
 
         let args = ["account", "get-access-token"] + arguments + ["--query", "accessToken", "-o", "tsv"]
-        let run = runner ?? { [azPath] args in await ProcessRunner.run(azPath, args) }
         let limit = timeout
+        let run = runner ?? { [azPath] args in await ProcessRunner.run(azPath, args, timeout: limit) }
         let task = Task { try await AzTokenSource.acquire(key, args: args, run: run, timeout: limit) }
         inFlight[key] = task
         defer { inFlight[key] = nil }
@@ -92,7 +92,8 @@ public actor AzTokenSource {
 }
 
 /// The result of `operation`, or nil once `timeout` passes. The operation is
-/// not cancelled (a child process cannot be), but the caller stops waiting.
+/// not cancelled, so one that runs a child process gives `ProcessRunner` the
+/// same limit, which is what stops the child.
 enum FirstOf {
     static func value<T: Sendable>(within timeout: Duration, _ operation: @escaping @Sendable () async -> T) async -> T? {
         let gate = Gate<T>()

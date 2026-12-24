@@ -14,6 +14,7 @@ enum SettingsTab {
     static let enrollment = 6
     static let agent = 7
     static let shortcuts = 8
+    static let skills = 9
 }
 
 struct SettingsView: View {
@@ -62,6 +63,10 @@ struct SettingsView: View {
                     .environmentObject(appState)
                     .tabItem { Label("Repositories", systemImage: "folder.badge.gearshape") }
                     .tag(SettingsTab.repositories)
+                FleetSkillFoldersSettings()
+                    .environmentObject(appState)
+                    .tabItem { Label("Skills", systemImage: "wand.and.stars") }
+                    .tag(SettingsTab.skills)
             }
             AboutSettingsView()
                 .tabItem { Label("About", systemImage: "info.circle") }
@@ -176,7 +181,7 @@ private struct GeneralSettingsTab: View {
             selectedTabIndex = SettingsTab.enrollment
         case .devices, .identity, .inventory, .tickets, .projects:
             let system: AuthSystemId = switch module {
-            case .inventory: .snipe
+            case .inventory: appState.config.usesSnipeInventory ? .snipe : .ledgine
             case .tickets: .tdx
             case .projects: .devops
             default: .graph

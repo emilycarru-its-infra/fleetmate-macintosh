@@ -15,13 +15,13 @@ import FleetMateCore
 /// scanner saved.
 @MainActor
 final class TicketInboxModel: ObservableObject {
-    @Published private(set) var inbox: TicketInbox?
-    @Published private(set) var readState = TicketInboxReadState()
+    @Published private(set) var inbox: TicketInbox? { didSet { recountUnread() } }
+    @Published private(set) var readState = TicketInboxReadState() { didSet { recountUnread() } }
     @Published private(set) var isScanning = false
     @Published private(set) var progress: (done: Int, total: Int)?
     @Published private var scanErrorMessage: String?
     @Published private var readStateErrorMessage: String?
-    @Published private var readStateReady = false
+    @Published private var readStateReady = false { didSet { recountUnread() } }
 
     var errorMessage: String? { readStateErrorMessage ?? scanErrorMessage }
 
@@ -58,7 +58,15 @@ final class TicketInboxModel: ObservableObject {
         readReloadTask?.cancel()
     }
 
-    var unreadCount: Int { readStateReady ? (inbox?.unreadCount(readState: readState) ?? 0) : 0 }
+    /// Counted once when the inbox or what has been read changes. Every row's
+    /// context menu and the toolbar badge read it on each redraw, so counting
+    /// there walked the whole inbox once per row.
+    @Published private(set) var unreadCount = 0
+
+    private func recountUnread() {
+        let count = readStateReady ? (inbox?.unreadCount(readState: readState) ?? 0) : 0
+        if count != unreadCount { unreadCount = count }
+    }
 
     /// True once a full pass has finished on this computer. Until then the
     /// inbox is incomplete, so it stays out of sight.

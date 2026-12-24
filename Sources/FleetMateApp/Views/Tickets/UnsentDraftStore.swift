@@ -1,3 +1,4 @@
+import FleetMateCore
 import Foundation
 
 /// Unsent comment and reply text, kept on disk as it is typed so a crash or
@@ -24,14 +25,14 @@ enum UnsentDraftStore {
         var stored = all
         for id in entryIds where texts[id] == nil { stored["reply.\(id)"] = nil }
         for (id, text) in texts {
-            stored["reply.\(id)"] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+            stored["reply.\(id)"] = TdxComposerBody.isBlank(draft: text) ? nil : text
         }
         all = stored
     }
 
     private static func set(_ text: String, for name: String) {
         var stored = all
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+        let value = TdxComposerBody.isBlank(draft: text) ? nil : text
         guard stored[name] != value else { return }
         stored[name] = value
         all = stored

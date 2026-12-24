@@ -365,7 +365,8 @@ public class DevOpsSsoService {
     private func runAzCli() async throws -> DevOpsSsoResult {
         let result = await ProcessRunner.run(
             "az",
-            ["account", "get-access-token", "--resource", Self.devOpsResource, "--output", "json"]
+            ["account", "get-access-token", "--resource", Self.devOpsResource, "--output", "json"],
+            timeout: ProcessRunner.azTimeout
         )
         guard result.succeeded else {
             return .failure("az CLI failed: \(result.stderr.isEmpty ? "status \(result.exitCode)" : result.stderr)")

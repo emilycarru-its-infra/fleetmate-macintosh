@@ -579,6 +579,22 @@ public class AzureDevOpsService {
         return item
     }
 
+    /// Applies JSON-patch operations to a work item the way `updateWorkItem`
+    /// does, with `bypassRules=true`, for callers that build their own
+    /// operations. 7.1 so Markdown multiline fields are accepted.
+    public func patchWorkItem(id: Int, operations: [[String: Any]]) async throws {
+        guard !operations.isEmpty else { return }
+        dbg.info("AzDO patchWorkItem(\(id)) \(operations.count) ops", category: "azdo")
+        let body = try JSONSerialization.data(withJSONObject: operations)
+        _ = try await requestData(
+            "PATCH",
+            path: "/_apis/wit/workitems/\(id)?bypassRules=true&api-version=7.1",
+            body: body,
+            contentType: "application/json-patch+json",
+            orgLevel: true
+        )
+    }
+
     // MARK: - Sprints / Iterations
 
     public func getSprints(forceRefresh: Bool = false) async throws -> [Sprint] {
@@ -1224,11 +1240,17 @@ public class AzureDevOpsService {
             }
         }
 
+        // Push notes ("The reference refs/heads/… was updated.") restate the
+        // commit list and pile up on a busy branch, so they are dropped. Only
+        // system comments are ever dropped, one at a time: a person's comment
+        // stays whatever its thread's (client-settable) type says.
         let comments: [PullRequestComment] = threads.value
             .filter { $0.isDeleted != true }
             .flatMap { thread in
                 (thread.comments ?? [])
                     .filter { !($0.content ?? "").isEmpty }
+                    .filter { !PullRequestSystemNotes.isPushNote(commentType: $0.commentType, text: $0.content ?? "",
+                                                                 threadType: thread.threadType) }
                     .map { comment in
                         PullRequestComment(
                             id: "\(thread.id)-\(comment.id ?? 0)",
@@ -1336,6 +1358,22 @@ public class AzureDevOpsService {
         let id: Int
         let isDeleted: Bool?
         let comments: [AzdoPrThreadComment]?
+        let properties: [String: AzdoThreadProperty]?
+
+        /// The system thread's kind, such as RefUpdate or VoteUpdate.
+        var threadType: String? { properties?["CodeReviewThreadType"]?.value }
+    }
+
+    /// One thread property, `{"$type": …, "$value": …}`; only text is kept.
+    private struct AzdoThreadProperty: Decodable {
+        let value: String?
+
+        private enum Keys: String, CodingKey { case value = "$value" }
+
+        init(from decoder: Decoder) throws {
+            let container = try? decoder.container(keyedBy: Keys.self)
+            value = (try? container?.decodeIfPresent(String.self, forKey: .value)) ?? nil
+        }
     }
 
     private struct AzdoPrThreadComment: Decodable {

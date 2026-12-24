@@ -396,6 +396,18 @@ private struct AuthSettingsContent: View {
                 checkedRow(system.lastChecked)
             }
 
+        case .ledgine:
+            detailGrid {
+                if let url = cfg.cellarumUrl { detailRow("Instance URL", url) }
+                if let audience = cfg.cellarumOidcAudience, !audience.isEmpty {
+                    detailRow("Audience", shortId(audience))
+                } else if let key = cfg.cellarumApiKey {
+                    detailRow("Scoped key", maskedToken(key))
+                }
+                if case .failed(let msg) = system.state { errorRow(msg) }
+                checkedRow(system.lastChecked)
+            }
+
         case .tdx:
             detailGrid {
                 if let url = cfg.tdxBaseUrl { detailRow("Base URL", url) }

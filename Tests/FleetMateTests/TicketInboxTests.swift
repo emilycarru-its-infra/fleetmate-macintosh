@@ -17,6 +17,17 @@ final class TicketInboxTests: XCTestCase {
         return try JSONDecoder().decode(TdxTicket.self, from: Data(json.utf8))
     }
 
+    func testAssignedByUidThenByName() throws {
+        func ticket(_ fields: String) throws -> TdxTicket {
+            try JSONDecoder().decode(TdxTicket.self, from: Data(#"{"ID": 1, \#(fields)}"#.utf8))
+        }
+        let me = try JSONDecoder().decode(TdxPerson.self, from: Data(#"{"UID": "u1", "FullName": "Pat Example"}"#.utf8))
+        XCTAssertTrue(try ticket(#""ResponsibleUid": "u1", "ResponsibleFullName": "Renamed""#).isAssigned(to: me))
+        XCTAssertFalse(try ticket(#""ResponsibleUid": "u2", "ResponsibleFullName": "Pat Example""#).isAssigned(to: me))
+        XCTAssertTrue(try ticket(#""ResponsibleFullName": "Pat Example""#).isAssigned(to: me))
+        XCTAssertFalse(try ticket(#""Title": "Unassigned""#).isAssigned(to: me))
+    }
+
     func testAddressedByNameOrEmail() {
         XCTAssertTrue(TicketInbox.isAddressed(notifiedList: "A B <a@example.invalid>, Pat Example <pat@example.invalid>", name: personName, email: personEmail))
         XCTAssertTrue(TicketInbox.isAddressed(notifiedList: "A B , Pat Example", name: personName, email: nil))

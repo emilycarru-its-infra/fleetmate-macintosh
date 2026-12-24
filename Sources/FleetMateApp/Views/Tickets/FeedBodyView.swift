@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 
 // MARK: - Feed entry body
 
-/// A feed entry's HTML body: its text, with links that click, and its images
-/// inline where the HTML put them.
+/// A feed entry's HTML body: its formatting (headings, bold, code, lists,
+/// tables), links that click, and its images inline where the HTML put them.
 struct FeedBodyView: View {
     @EnvironmentObject private var appState: AppState
     let html: String
@@ -22,25 +22,35 @@ struct FeedBodyView: View {
     static let loadExternalImagesKey = "tickets.loadExternalImages"
 
     var body: some View {
-        let parsed = FeedBodyCache.body(for: html, webRoot: appState.config.tdxWebRootUrl)
+        let webRoot = appState.config.tdxWebRootUrl
+        // The formatted rendering, or nil when the body is too large or too
+        // deeply nested to trust, in which case the plain one below is used.
+        let rich = FeedBodyCache.rich(for: html, webRoot: webRoot)
+        let parsed = rich == nil ? FeedBodyCache.body(for: html, webRoot: webRoot) : nil
         let tdxBase = URL(string: appState.tdxService.baseUrl)
         let allowExternal = loadExternalAlways || loadExternalHere
         // An image counts as held when its source or its fallback is off-host:
         // either would contact a third party if tried.
-        let held = allowExternal ? 0 : parsed.images.filter { $0.hasExternalSource(tdxBase: tdxBase) }.count
+        let images = rich?.images ?? parsed?.images ?? []
+        let held = allowExternal ? 0 : images.filter { $0.hasExternalSource(tdxBase: tdxBase) }.count
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(parsed.segments.enumerated()), id: \.offset) { _, segment in
-                switch segment {
-                case .text(let runs):
-                    Text(Self.attributed(runs))
-                        .appFont(isReply ? .callout : .body)
-                        .foregroundColor(.primary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                case .image(let image):
-                    let sources = image.loadableSources(tdxBase: tdxBase, allowExternal: allowExternal)
-                    if !sources.isEmpty {
-                        FeedBodyImageView(image: image, sources: sources, service: appState.tdxService)
+            if let rich {
+                RichFeedBodyView(blocks: rich.blocks, isReply: isReply, tdxBase: tdxBase,
+                                 allowExternal: allowExternal, service: appState.tdxService)
+            } else if let parsed {
+                ForEach(Array(parsed.segments.enumerated()), id: \.offset) { _, segment in
+                    switch segment {
+                    case .text(let runs):
+                        Text(Self.attributed(runs))
+                            .appFont(isReply ? .callout : .body)
+                            .foregroundColor(.primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    case .image(let image):
+                        let sources = image.loadableSources(tdxBase: tdxBase, allowExternal: allowExternal)
+                        if !sources.isEmpty {
+                            FeedBodyImageView(image: image, sources: sources, service: appState.tdxService)
+                        }
                     }
                 }
             }
@@ -84,6 +94,25 @@ private enum FeedBodyCache {
     private final class Box {
         let value: TdxFeedBody
         init(_ value: TdxFeedBody) { self.value = value }
+    }
+
+    private final class RichBox {
+        let value: TdxRichBody?
+        init(_ value: TdxRichBody?) { self.value = value }
+    }
+
+    private static let richCache: NSCache<NSString, RichBox> = {
+        let cache = NSCache<NSString, RichBox>()
+        cache.countLimit = 500
+        return cache
+    }()
+
+    static func rich(for html: String, webRoot: URL?) -> TdxRichBody? {
+        let key = "\(webRoot?.absoluteString ?? "")\u{1}\(html)" as NSString
+        if let hit = richCache.object(forKey: key) { return hit.value }
+        let parsed = TdxRichBody.parse(html, webRoot: webRoot)
+        richCache.setObject(RichBox(parsed), forKey: key)
+        return parsed
     }
 
     private static let cache: NSCache<NSString, Box> = {

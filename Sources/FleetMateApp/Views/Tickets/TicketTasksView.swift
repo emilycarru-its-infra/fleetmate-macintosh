@@ -7,6 +7,8 @@ struct TicketTasksView: View {
     let ticketId: Int
     let service: TdxService
     let refreshToken: Int
+    /// The width of the row's buttons, so other rows can line up with them.
+    var onActionsWidth: (CGFloat) -> Void = { _ in }
     let onChanged: () -> Void
 
     @State private var isExpanded = false
@@ -28,17 +30,21 @@ struct TicketTasksView: View {
                 }.buttonStyle(.plain)
                     .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
                 Spacer()
-                Button { selection = .init(mode: .template) } label: {
-                    Text("Apply Template…").sharedButtonWidth()
+                HStack {
+                    Button { selection = .init(mode: .template) } label: {
+                        Text("Apply Template…").sharedButtonWidth()
+                    }
+                        .disabled(isLoading || selection != nil)
+                    Button { selection = .init(mode: .create) } label: {
+                        Text("Add Task…").sharedButtonWidth()
+                    }
+                        .disabled(isLoading || selection != nil)
+                    Button("Refresh", systemImage: "arrow.clockwise") { reload += 1 }
+                        .labelStyle(.iconOnly).help("Refresh tasks")
+                        .disabled(isLoading || selection != nil)
                 }
-                    .disabled(isLoading || selection != nil)
-                Button { selection = .init(mode: .create) } label: {
-                    Text("Add Task…").sharedButtonWidth()
-                }
-                    .disabled(isLoading || selection != nil)
-                Button("Refresh", systemImage: "arrow.clockwise") { reload += 1 }
-                    .labelStyle(.iconOnly).help("Refresh tasks")
-                    .disabled(isLoading || selection != nil)
+                .fixedSize()
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { onActionsWidth($0) }
             }
             if isExpanded {
                 if isLoading { ProgressView("Loading tasks…").controlSize(.small) }
@@ -146,7 +152,7 @@ private struct TicketTaskDetail: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(current.typeLabel).foregroundStyle(.secondary)
                             if let description = current.description, !description.isEmpty {
-                                MarkdownTextView(content: HtmlToMarkdown.convert(description)).textSelection(.enabled)
+                                FeedBodyView(html: TdxRichBody.html(forDescription: description), isReply: false)
                             }
                             Text([current.responsibleGroupName, current.responsibleFullName]
                                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
@@ -168,12 +174,11 @@ private struct TicketTaskDetail: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text([entry.createdFullName, entry.createdDate.map(dateLabel)].compactMap { $0 }.joined(separator: " · "))
                                         .font(.caption).foregroundStyle(.secondary)
-                                    MarkdownTextView(content: HtmlToMarkdown.convert(entry.body ?? "")).textSelection(.enabled)
+                                    FeedBodyView(html: TdxRichBody.html(forDescription: entry.body ?? ""), isReply: false)
                                     ForEach(Array(entry.replyList.enumerated()), id: \.offset) { _, reply in
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(reply.createdFullName ?? "Reply").font(.caption).foregroundStyle(.secondary)
-                                            MarkdownTextView(content: HtmlToMarkdown.convert(reply.body ?? ""))
-                                                .textSelection(.enabled)
+                                            FeedBodyView(html: TdxRichBody.html(forDescription: reply.body ?? ""), isReply: true)
                                         }.padding(.leading, 16)
                                     }
                                     if entry.hasUnloadedReplies, let id = entry.id {
@@ -198,7 +203,8 @@ private struct TicketTaskDetail: View {
                         Text("Progress is unavailable until its predecessor is complete.").font(.caption).foregroundStyle(.secondary)
                     }
                     Text("Comment")
-                    TextEditor(text: $comments).frame(height: 80).border(.quaternary)
+                    ComposerEditor(draft: $comments, focusRequested: .constant(false), fontStyle: .body,
+                                   accessibilityLabel: "Task comment", height: 100)
                         .disabled(didAttempt)
                     Toggle("Private comment", isOn: $isPrivate).disabled(didAttempt)
                 }
@@ -224,7 +230,7 @@ private struct TicketTaskDetail: View {
     }
 
     private var hasUpdate: Bool {
-        progress != current?.percentComplete || !comments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        progress != current?.percentComplete || !TdxComposerBody.isBlank(draft: comments)
     }
 
     @MainActor private func load() async {
@@ -249,7 +255,8 @@ private struct TicketTaskDetail: View {
             else {
                 try await service.updateTicketTask(ticketId: ticketId, expected: current,
                     update: .init(percentComplete: progress == current.percentComplete ? nil : progress,
-                                  comments: comments, isPrivate: isPrivate))
+                                  comments: TdxComposerBody.html(fromDraft: comments), isPrivate: isPrivate,
+                                  isRichHtml: true))
             }
             dismiss()
         } catch { errorMessage = error.localizedDescription + " Close to refresh before trying again." }
@@ -283,8 +290,7 @@ private struct TicketTaskEditor: View {
 
     @State private var expected: TdxTicketTask?
     @State private var values = TdxTaskValues()
-    @State private var descriptionText = ""
-    @State private var originalDescriptionText = ""
+    @State private var editedDescriptionHTML: String?
     @State private var eligibleTasks: [TdxTicketTask] = []
     @State private var groups: [TdxLookupItem] = []
     @State private var people: [TdxPerson] = []
@@ -311,10 +317,8 @@ private struct TicketTaskEditor: View {
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Description").fontWeight(.medium)
-                        TextEditor(text: $descriptionText)
-                            .multilineTextAlignment(.leading)
-                            .frame(height: 100).border(.quaternary)
-                            .accessibilityLabel("Task description")
+                        TicketBodyEditor(originalHTML: values.description ?? "", editedHTML: $editedDescriptionHTML,
+                                         minHeight: 120, maxHeight: 240)
                     }
                     HStack {
                         Text("Estimated minutes")
@@ -418,8 +422,6 @@ private struct TicketTaskEditor: View {
                 values = current.editableValues
                 personName = current.responsibleFullName.flatMap { $0.isEmpty ? nil : $0 } ?? "Unassigned"
             }
-            descriptionText = HtmlToMarkdown.convert(values.description ?? "")
-            originalDescriptionText = descriptionText
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription; didAttempt = true }
         }
@@ -452,7 +454,8 @@ private struct TicketTaskEditor: View {
 
     @MainActor private func submit() async {
         guard !isSubmitting, !didAttempt else { return }
-        if descriptionText != originalDescriptionText { values.description = descriptionText }
+        // Only an edited description is sent; an untouched one keeps its HTML.
+        if let edited = editedDescriptionHTML { values.description = edited }
         do { try values.validate() }
         catch { errorMessage = error.localizedDescription; return }
         isSubmitting = true

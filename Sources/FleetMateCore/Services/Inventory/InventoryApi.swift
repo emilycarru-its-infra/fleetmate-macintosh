@@ -2,9 +2,10 @@ import Foundation
 
 /// The inventory system FleetMate's inventory operations run against.
 ///
-/// Snipe-IT (the fork) is the system of record until Cellarum replaces it.
+/// Snipe-IT (the fork) is the system of record until Ledgine replaces it.
 /// Switching is one setting, `inventory_backend`; the operation names the CLI
-/// and agents use stay the same on either side.
+/// and agents use stay the same on either side. Ledgine was called Cellarum,
+/// so `cellarum` stays the stored value and `ledgine` is accepted for it.
 public enum InventoryBackend: String, CaseIterable, Sendable {
     case snipe
     case cellarum
@@ -12,15 +13,25 @@ public enum InventoryBackend: String, CaseIterable, Sendable {
     public var displayName: String {
         switch self {
         case .snipe: return "Snipe-IT"
-        case .cellarum: return "Cellarum"
+        case .cellarum: return "Ledgine"
+        }
+    }
+
+    /// Reads a setting or option value: `snipe` (also `snipe-it`, `snipeit`
+    /// or nothing) or `cellarum` (also `ledgine`). Nil for anything else.
+    public static func parse(_ value: String?) -> InventoryBackend? {
+        let raw = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch raw {
+        case "", "snipe", "snipe-it", "snipeit": return .snipe
+        case "cellarum", "ledgine": return .cellarum
+        default: return nil
         }
     }
 
     /// The configured backend; Snipe-IT when nothing is set.
     public static func configured(_ config: FleetMateConfig) throws -> InventoryBackend {
-        let raw = (config.inventoryBackend ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if raw.isEmpty || raw == "snipe-it" || raw == "snipeit" { return .snipe }
-        guard let backend = InventoryBackend(rawValue: raw) else {
+        guard let backend = parse(config.inventoryBackend) else {
+            let raw = (config.inventoryBackend ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             throw InventoryApiError.unknownBackend(raw)
         }
         return backend
@@ -37,7 +48,7 @@ public enum InventoryApiError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unknownBackend(let name):
-            return "Unknown inventory_backend '\(name)'. Use snipe or cellarum."
+            return "Unknown inventory_backend '\(name)'. Use snipe, or ledgine (also written cellarum)."
         case .notConfigured(let backend, let detail):
             return "\(backend.displayName) is not configured: \(detail)"
         case .invalidPath(let path):
@@ -50,12 +61,20 @@ public enum InventoryApiError: LocalizedError {
     }
 }
 
+/// Sends one request to an inventory backend's REST API. `InventoryApi` is the
+/// real one; tests answer with a fake, so no live inventory is ever called.
+public protocol InventoryTransport: Sendable {
+    var backend: InventoryBackend { get }
+    func perform(_ method: String, path: String, query: [URLQueryItem], body: Data?,
+                 headers: [String: String]) async throws -> InventoryApi.Response
+}
+
 /// Raw, authenticated access to the active inventory backend's REST API.
 ///
 /// Snipe-IT authenticates with an Entra bearer token for `snipe_oidc_audience`
 /// or the API key; Cellarum with a bearer token for `cellarum_oidc_audience`
 /// or a scoped key sent as X-API-Key.
-public final class InventoryApi: @unchecked Sendable {
+public final class InventoryApi: InventoryTransport, @unchecked Sendable {
     public let backend: InventoryBackend
     public let root: String
     private let audience: String?
@@ -104,6 +123,23 @@ public final class InventoryApi: @unchecked Sendable {
         public let status: Int
         public let data: Data
         public let contentType: String?
+        /// The entity tag, which Ledgine requires back as If-Match on a change.
+        public let etag: String?
+        /// The total row count a paged list reports, when it does.
+        public let totalCount: Int?
+
+        public init(status: Int, data: Data, contentType: String? = nil, etag: String? = nil, totalCount: Int? = nil) {
+            self.status = status
+            self.data = data
+            self.contentType = contentType
+            self.etag = etag
+            self.totalCount = totalCount
+        }
+    }
+
+    public func perform(_ method: String, path: String, query: [URLQueryItem], body: Data?,
+                        headers: [String: String]) async throws -> Response {
+        try await send(method, path: path, query: query, body: body, headers: headers)
     }
 
     /// A path under the API root: not rooted, not a URL, no `.` or `..` segment.
@@ -118,7 +154,7 @@ public final class InventoryApi: @unchecked Sendable {
     /// whose body says `"status": "error"`, which is how it reports refusals.
     public func send(
         _ method: String, path: String, query: [URLQueryItem] = [],
-        body: Data? = nil, contentType: String = "application/json"
+        body: Data? = nil, headers: [String: String] = [:], contentType: String = "application/json"
     ) async throws -> Response {
         guard Self.isRelativeApiPath(path) else {
             throw InventoryApiError.invalidPath(path)
@@ -135,6 +171,7 @@ public final class InventoryApi: @unchecked Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = method.uppercased()
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         if let body {
             request.httpBody = body
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
@@ -161,7 +198,9 @@ public final class InventoryApi: @unchecked Sendable {
            (object["status"] as? String) == "error" {
             throw InventoryApiError.rejected(body: text)
         }
-        return Response(status: status, data: data, contentType: http?.value(forHTTPHeaderField: "Content-Type"))
+        return Response(status: status, data: data, contentType: http?.value(forHTTPHeaderField: "Content-Type"),
+                        etag: http?.value(forHTTPHeaderField: "ETag"),
+                        totalCount: http?.value(forHTTPHeaderField: "X-Total-Count").flatMap { Int($0) })
     }
 
     /// Attach a file to a record. Snipe-IT takes a multipart upload on the

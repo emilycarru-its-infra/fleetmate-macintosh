@@ -9,6 +9,15 @@ import FleetMateCore
 enum AppMain {
     static func main() {
         if CommandLine.arguments.contains("--register-inbox-helper") {
+            // A one-shot step for installers: it must end even if a system call never returns.
+            Thread.detachNewThread {
+                Thread.sleep(forTimeInterval: InboxAgent.registrationDeadline)
+                // On a busy Mac the registration can outlast its time, which left the helper
+                // running the code of the build before. launchd restarts it at once.
+                InboxAgent.restartJob()
+                FileHandle.standardError.write(Data("Inbox helper registration timed out; restarted the helper instead.\n".utf8))
+                exit(1)
+            }
             MainActor.assumeIsolated {
                 NSApplication.shared.setActivationPolicy(.prohibited)
                 InboxAgent.registerIfInstalled(reload: true)
@@ -102,6 +111,28 @@ final class InboxAgent: NSObject, NSApplicationDelegate {
         registerIfInstalled()
     }
 
+    /// The longest `launchctl print` may take before it is ended.
+    nonisolated static let launchctlTimeout: TimeInterval = 5
+
+    /// The longest `--register-inbox-helper` may run before the process exits.
+    nonisolated static let registrationDeadline: TimeInterval = 20
+
+    /// What `launchctl` is given to end the running helper and start the installed one.
+    nonisolated static var restartArguments: [String] { ["kickstart", "-k", "gui/\(getuid())/\(label)"] }
+
+    /// Restarts the helper's job as it is registered. Does nothing when launchd has no such job.
+    nonisolated static func restartJob() {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        task.arguments = restartArguments
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return }
+        let end = Date().addingTimeInterval(launchctlTimeout)
+        while task.isRunning, Date() < end { Thread.sleep(forTimeInterval: 0.05) }
+        if task.isRunning { task.terminate() }
+    }
+
     /// The helper's launchd job in this login session.
     private static var jobState: InboxHelperJob.State {
         let task = Process()
@@ -112,6 +143,11 @@ final class InboxAgent: NSObject, NSApplicationDelegate {
         task.standardError = FileHandle.nullDevice
         do {
             try task.run()
+            // launchctl can hang, as after a login-session restart; never wait on it for long.
+            nonisolated(unsafe) let running = task
+            let deadline = DispatchWorkItem { if running.isRunning { running.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.launchctlTimeout, execute: deadline)
+            defer { deadline.cancel() }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             task.waitUntilExit()
             return InboxHelperJob.state(launchctlPrintOutput: String(decoding: data, as: UTF8.self),

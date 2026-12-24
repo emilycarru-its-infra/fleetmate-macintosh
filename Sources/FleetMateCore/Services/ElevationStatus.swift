@@ -152,7 +152,7 @@ extension ElevationSession {
             "--name", Self.sessionName(for: domain),
             "--query", "{state:instanceView.state, expires:tags.expires}",
             "-o", "json",
-        ])
+        ], timeout: ProcessRunner.azTimeout)
         guard result.succeeded else {
             let err = result.stderr
             if err.contains("ResourceNotFound") || err.contains("was not found") || err.contains("could not be found") {

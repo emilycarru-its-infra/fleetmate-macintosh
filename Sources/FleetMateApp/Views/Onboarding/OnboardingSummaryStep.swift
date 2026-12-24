@@ -34,6 +34,13 @@ struct OnboardingSummaryStep: View {
                             rows: snipeSummaryRows
                         )
                     }
+                    if wizardState.enableLedgine {
+                        summaryCard(
+                            icon: "tag",
+                            title: "Ledgine",
+                            rows: ledgineSummaryRows
+                        )
+                    }
                     if wizardState.enableTdx {
                         summaryCard(
                             icon: "ticket",
@@ -115,6 +122,14 @@ struct OnboardingSummaryStep: View {
     }
 
     // MARK: - Summary Row Data
+
+    /// Ledgine comes from the managed settings and signs in as the operator,
+    /// so there is nothing to enter, only what will be used.
+    private var ledgineSummaryRows: [(String, String)] {
+        var rows: [(String, String)] = [("URL", appState.config.cellarumUrl ?? "Not set in the managed settings")]
+        rows.append(("Auth", (appState.config.cellarumOidcAudience ?? "").isEmpty ? "Scoped API key" : "Your sign-in (OIDC)"))
+        return rows
+    }
 
     private var snipeSummaryRows: [(String, String)] {
         let url = ensureHttps(wizardState.snipeUrl)
@@ -231,6 +246,9 @@ struct OnboardingSummaryStep: View {
             if wizardState.enableSnipe {
                 group.addTask { await testSnipe(config: tempConfig) }
             }
+            if wizardState.enableLedgine {
+                group.addTask { await testLedgine(config: tempConfig) }
+            }
             if wizardState.enableTdx {
                 group.addTask { await testTdx(config: tempConfig) }
             }
@@ -249,7 +267,7 @@ struct OnboardingSummaryStep: View {
     private func testGraph(config: FleetMateConfig) async -> ConnectionTestResult {
         if wizardState.graphAuthMode == .sso {
             // Check if az CLI is available and logged in to the right tenant
-            let result = await ProcessRunner.run("az", ["account", "show", "--query", "tenantId", "-o", "tsv"])
+            let result = await ProcessRunner.run("az", ["account", "show", "--query", "tenantId", "-o", "tsv"], timeout: ProcessRunner.azTimeout)
             guard result.exitCode != -1 else {
                 return ConnectionTestResult(service: "Microsoft Graph", success: false, message: "Azure CLI not found")
             }
@@ -323,6 +341,19 @@ struct OnboardingSummaryStep: View {
             } catch {
                 return ConnectionTestResult(service: "Snipe-IT", success: false, message: error.localizedDescription)
             }
+        }
+    }
+
+    private func testLedgine(config: FleetMateConfig) async -> ConnectionTestResult {
+        guard config.isLedgineConfigured else {
+            return ConnectionTestResult(service: "Ledgine", success: false,
+                                        message: "Set cellarum_url and cellarum_oidc_audience in the managed settings")
+        }
+        do {
+            let who = try await LedgineInventoryService(config: config).signedInPerson()
+            return ConnectionTestResult(service: "Ledgine", success: true, message: "Signed in as \(who ?? "you")")
+        } catch {
+            return ConnectionTestResult(service: "Ledgine", success: false, message: error.localizedDescription)
         }
     }
 

@@ -3,24 +3,20 @@ import AppKit
 import AgentsMate
 import FleetMateCore
 
-/// The terminal under the tab: AgentsMate's dock, with FleetMate's new
-/// session and workspaces menus in its list header. Drag the divider to
+/// The terminal under the tab: AgentsMate's dock, with FleetMate's
+/// workspaces menu in its list header; the + menu is AgentsMate's own. Drag the divider to
 /// resize, to the bottom or double-click it to hide, near the top to fill
 /// the window. The toolbar's Agent button, ⌘J and ⌃` bring it back in its
 /// last mode.
 struct AgentTerminalDock: View {
     @ObservedObject var store: AgentTerminalStore
-    let repos: [String]
     let defaultLaunch: AgentLaunch
     @State private var savingWorkspace = false
     @State private var workspaceName = ""
 
     var body: some View {
         AgentLaneDock(store: store.lanes, labels: AgentTerminalStore.labels) {
-            HStack(spacing: 2) {
-                newSessionMenu
-                workspacesMenu
-            }
+            workspacesMenu
         } empty: {
             emptyState
         }
@@ -48,46 +44,6 @@ struct AgentTerminalDock: View {
         UserDefaults.standard.set(max(120, (available - 36) / 2), forKey: store.lanes.keys.dockHeight)
     }
 
-    /// A plus that starts the default session, and beside it a chevron, always
-    /// shown, for choosing what the session runs. A Menu's own indicator only
-    /// appears on hover in the window's list header.
-    private var newSessionMenu: some View {
-        HStack(spacing: 0) {
-            Button {
-                store.open(defaultLaunch, origin: .person)
-            } label: {
-                Label("New Session", systemImage: "plus").labelStyle(.iconOnly)
-            }
-            .buttonStyle(.borderless)
-            .help("New session (⌘T)")
-            Menu {
-                Button("New \(defaultLaunch.label)") { store.open(defaultLaunch, origin: .person) }
-                Divider()
-                ForEach(AgentLaunch.installedPresets, id: \.command) { preset in
-                    Button(preset.label) { store.open(AgentLaunch(command: preset.command), origin: .person) }
-                }
-                if !repos.isEmpty {
-                    Divider()
-                    Section("Open in repository") {
-                        ForEach(repos, id: \.self) { repo in
-                            Button((repo as NSString).lastPathComponent) {
-                                store.open(AgentLaunch(command: defaultLaunch.command, directory: repo), origin: .person)
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Label("Choose What the Session Runs", systemImage: "chevron.down")
-                    .labelStyle(.iconOnly)
-                    .imageScale(.small)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Choose what the new session runs")
-        }
-    }
-
     private var workspacesMenu: some View {
         Menu {
             AgentWorkspaceMenuContent(store: store) { workspaceName = ""; savingWorkspace = true }
@@ -107,7 +63,7 @@ struct AgentTerminalDock: View {
         } description: {
             Text("Start a session, or clone a repository to get a row for it.")
         } actions: {
-            Button("New Session") { store.open(defaultLaunch, origin: .person) }
+            Menu("New Session") { AgentNewSessionMenuItems(store: store.lanes) }
             if !store.hasRepoCheckouts { Button("Clone a Repository in Repos…") { store.showRepos?() } }
         }
     }
@@ -142,7 +98,7 @@ struct AgentWorkspaceMenuContent: View {
         if file.workspaces.isEmpty {
             Text("No Saved Workspaces")
             if store.hasRepoCheckouts {
-                Button("Create Workspace from Repos") { store.regenerateBaselineWorkspace() }
+                Button("Create Workspace from Repos") { _ = store.regenerateBaselineWorkspace() }
             } else {
                 Button("Clone a Repository in Repos…") { store.showRepos?() }
             }
@@ -174,7 +130,9 @@ struct AgentWorkspaceMenuContent: View {
         }
         Divider()
         Button("Add Missing Repos") { store.addMissingReposToBaseline() }
-        Button("Regenerate Repos Workspace") { store.regenerateBaselineWorkspace() }
+        AgentSidebarResetButton(store: store.lanes, title: "Regenerate Repos Workspace…",
+                                help: "Closes idle and stale rows and loads the Repos workspace; active, unread and pinned rows stay. Sessions keep running.",
+                                regenerating: { store.regenerateBaselineWorkspace() })
         Divider()
         Button("Edit Workspaces File") { AgentTerminalDock.openWorkspacesFile(reveal: false) }
         Button("Show Workspaces File in Finder") { AgentTerminalDock.openWorkspacesFile(reveal: true) }

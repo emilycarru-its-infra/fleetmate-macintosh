@@ -123,7 +123,11 @@ struct TicketsView: View {
     /// Share of the width the ticket detail takes when it opens.
     @State private var detailFraction = 0.5
     /// Narrows the list to tickets the signed-in person is responsible for.
-    @AppStorage("tickets.assignedToMe") private var assignedToMe = false
+    /// On at every launch; turning it off lasts until the app quits.
+    private var assignedToMe: Bool {
+        get { appState.ticketsAssignedToMe }
+        nonmutating set { appState.ticketsAssignedToMe = newValue }
+    }
     @State private var searchText = ""
     @State private var sortField: TicketSortField = .modified
     @State private var sortAscending = false
@@ -185,7 +189,7 @@ struct TicketsView: View {
         var attachments: [PendingCommentAttachment] = []
 
         var isEmpty: Bool {
-            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
+            TdxComposerBody.isBlank(draft: text) && attachments.isEmpty
         }
     }
 
@@ -201,13 +205,31 @@ struct TicketsView: View {
     @State private var selectionRevision = UUID()
     @State private var commentDrafts: [Int: CommentDraft] = [:]
     @State private var commentPostErrors: [Int: String] = [:]
-    @State private var newComment = ""
+    /// The comment being written. A reference the screen does not observe, so
+    /// typing redraws the editor and nothing else; `commentHasText` is what the
+    /// screen follows.
+    @State private var commentModel = CommentDraftModel()
+    @State private var commentHasText = false
+    private var newComment: String {
+        get { commentModel.currentText }
+        nonmutating set { commentModel.text = newValue }
+    }
     @State private var isCommentSectionExpanded = false
     @State private var scrollToCommentToken = 0
     /// The comment to scroll to once the ticket's activity has loaded, from the Inbox.
     @State private var focusFeedEntryId: Int?
     /// The comment just scrolled to, briefly tinted so the eye finds it.
     @State private var highlightedFeedEntryId: Int?
+    /// The comment an Inbox row opened. The Comments filter always lists it,
+    /// even when its text reads like a system entry.
+    @State private var revealedFeedEntryId: Int?
+    /// The comment held below the Activity bar while the sections above it
+    /// finish loading. Scrolling by hand lets go of it.
+    @State private var heldFeedEntryId: Int?
+    @State private var activityBarHeight: CGFloat = 0
+    @State private var detailScrollHeight: CGFloat = 0
+    /// How wide the Tasks row's buttons are; the Activity filter matches them.
+    @State private var taskActionsWidth: CGFloat?
     @State private var isCommentPrivate = false
     @State private var isAddingComment = false
     /// Files to upload with the next comment.
@@ -220,7 +242,8 @@ struct TicketsView: View {
     @State private var replyingToEntryId: Int?
     /// Unsent replies, by the entry they answer. Feed entry IDs are unique
     /// site-wide, so one ticket's drafts can't surface on another.
-    @State private var replyDrafts: [Int: FeedReplyDraft] = [:]
+    /// Replies being written; a reference the screen does not observe.
+    @State private var replyDrafts = ReplyDraftStore()
     @State private var postingReplyEntryId: Int?
     @State private var replyUploadProgress: (done: Int, total: Int)?
     @State private var replyFocused = false
@@ -246,7 +269,8 @@ struct TicketsView: View {
     @State private var feedFilter: FeedFilterType = .comments
 
     // View mode
-    @State private var viewMode: TicketViewMode = .table
+    /// Tickets opens on the Inbox.
+    @State private var viewMode: TicketViewMode = .inbox
     @AppStorage(TicketInboxView.unreadOnlyKey) private var inboxUnreadOnly = false
     @State private var boardGroupBy: BoardGroupBy = .responsible
 
@@ -259,6 +283,7 @@ struct TicketsView: View {
     @State private var editStatusId: Int? = nil
     @State private var editPriorityId: Int? = nil
     @State private var editDescription = ""
+    @State private var editedDescriptionHTML: String?
     @State private var editResponsibleGroupId: Int? = nil
     @State private var editServiceId: Int? = nil
     @State private var editFormId: Int? = nil
@@ -498,10 +523,7 @@ struct TicketsView: View {
 
         // Assigned to Me: the signed-in TDX person is the responsible one.
         if assignedToMe, let me = appState.tdxMe {
-            result = result.filter { ticket in
-                if let uid = me.uid, let responsible = ticket.responsibleUid { return uid == responsible }
-                return me.fullName != nil && ticket.responsibleFullName == me.fullName
-            }
+            result = result.filter { $0.isAssigned(to: me) }
         }
 
         // Filter panel selections
@@ -686,7 +708,9 @@ struct TicketsView: View {
     var filteredFeed: [TdxFeedEntry] {
         switch feedFilter {
         case .comments:
-            return ticketFeed.filter { Self.isUserComment($0) }
+            return ticketFeed.filter {
+                Self.isUserComment($0) || ($0.id != nil && $0.id == revealedFeedEntryId)
+            }
         case .edits:
             return ticketFeed.filter { entry in
                 guard let body = entry.body, !body.isEmpty else { return false }
@@ -711,7 +735,10 @@ struct TicketsView: View {
                 TicketsWidgetsSection(
                     tickets: { ticketsMatching(ignoring: $0) },
                     filters: filters,
-                    isLoading: isLoading
+                    isLoading: isLoading,
+                    // The filters narrow tickets, not comments: picking one
+                    // from the Inbox shows the tickets it picked.
+                    onFilter: { leaveInbox() }
                 )
             }
             contentSection
@@ -726,14 +753,20 @@ struct TicketsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             automaticRefresh(returning: true)
         }
-        .onChange(of: newComment) { _, text in
-            if let id = selectedId { UnsentDraftStore.setComment(text, ticketId: id) }
+        .onAppear {
+            commentModel.ticketId = selectedId
+            commentModel.onHasTextChange = { commentHasText = $0 }
+            commentHasText = commentModel.hasText
+            replyDrafts.entryIds = { Set(ticketFeed.compactMap(\.id)) }
         }
-        .onChange(of: replyDrafts) { _, drafts in
-            UnsentDraftStore.setReplies(drafts.mapValues(\.text),
-                                        entryIds: Set(ticketFeed.compactMap(\.id)))
+        .onDisappear {
+            commentModel.flush()
+            replyDrafts.flush()
         }
         .onChange(of: selectedTicketIds) { oldIds, newIds in
+            commentModel.flush()
+            replyDrafts.flush()
+            commentModel.ticketId = newIds.first ?? nil
             if let oldId = oldIds.first ?? nil {
                 commentDrafts[oldId] = commentDraft.isEmpty ? nil : commentDraft
             }
@@ -760,6 +793,10 @@ struct TicketsView: View {
             isCommentDropTargeted = false
             replyingToEntryId = nil
             pendingReplyDeletion = nil
+            feedFilter = .comments
+            revealedFeedEntryId = nil
+            heldFeedEntryId = nil
+            highlightedFeedEntryId = nil
             saveErrorMessage = nextId.flatMap { commentPostErrors[$0] }
             ticketContacts = []
             groupMembers = []
@@ -838,10 +875,17 @@ struct TicketsView: View {
             applyMeMode()
             filters.buildFromTickets(newTickets)
         }
+        .onChange(of: viewMode) { _, mode in
+            if mode == .inbox { showFilters = false }
+        }
         // Assigned to Me is a work queue, read as a list: turning it on from
-        // the board switches back to List.
+        // the board switches back to List. The Inbox narrows in place.
         .onChange(of: assignedToMe) { _, isOn in
-            if isOn { viewMode = .table }
+            if isOn, viewMode == .board { viewMode = .table }
+        }
+        // Search finds tickets, so it shows them.
+        .onChange(of: searchText) { _, text in
+            if !text.isEmpty { leaveInbox() }
         }
         .onAppear {
             applyMeMode()
@@ -851,7 +895,9 @@ struct TicketsView: View {
             switch command {
             case .refresh:       refreshCurrentView()
             case .newItem:       showCreateTicket = true
-            case .toggleFilters: showFilters.toggle()
+            case .toggleFilters:
+                // The Inbox's filter is Unread Only, in the Filters button's place.
+                if viewMode == .inbox { inboxUnreadOnly.toggle() } else { showFilters.toggle() }
             case .clearFilters:
                 filters.clearAll()
                 showClosed = false
@@ -867,19 +913,15 @@ struct TicketsView: View {
         .task(id: searchText) { await resolveRequestorHits() }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
-                TicketInboxToolbarButton(inbox: appState.ticketInbox, isSelected: viewMode == .inbox) {
-                    viewMode = viewMode == .inbox ? .table : .inbox
-                }
-                ViewModePill(selection: $viewMode)
+                ViewModePill(selection: $viewMode, inbox: appState.ticketInbox)
+            }
 
-                if viewMode == .inbox {
-                    Toggle(isOn: $inboxUnreadOnly) {
-                        Label("Unread Only", systemImage: "line.3.horizontal.decrease")
-                    }
-                    .help(inboxUnreadOnly ? "Show all comments" : "Show only unread comments")
-                }
-
-                if viewMode == .board {
+            // The view switch and the filters are separate capsules in every
+            // view. On the board its grouping menu, a capsule of its own,
+            // splits them. Elsewhere an empty item without glass does:
+            // ToolbarSpacer does not split items placed in `.navigation`.
+            if viewMode == .board {
+                ToolbarItem(placement: .navigation) {
                     // A menu-style Picker in the toolbar draws an empty
                     // capsule once a value is chosen, so the menu carries its
                     // own label naming the current grouping, with the choices
@@ -902,7 +944,16 @@ struct TicketsView: View {
                     .accessibilityLabel("Group by")
                     .accessibilityValue(boardGroupBy.rawValue)
                 }
+            } else {
+                ToolbarItem(placement: .navigation) {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .accessibilityHidden(true)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
 
+            ToolbarItemGroup(placement: .navigation) {
                 // No expand/collapse-all button here on purpose. Finder, Xcode,
                 // and Mail keep outline folding on the outline itself:
                 // option-click a triangle, arrow keys, and a context menu. A
@@ -920,7 +971,7 @@ struct TicketsView: View {
                     }
                 }
 
-                Toggle(isOn: $assignedToMe) {
+                Toggle(isOn: $appState.ticketsAssignedToMe) {
                     Label("Assigned to Me", systemImage: assignedToMe ? "person.crop.circle.fill" : "person.crop.circle")
                         .labelStyle(AdaptiveLabelStyle(iconOnly: compactToolbar))
                         // No foreground colour of our own: depending on the
@@ -936,13 +987,22 @@ struct TicketsView: View {
                       ? "Waiting to identify you in TeamDynamix"
                       : "Show only tickets you are responsible for")
 
-                Button(action: { showFilters.toggle() }) {
-                    Label("Filters", systemImage: filters.hasActiveFilters
-                        ? "line.3.horizontal.decrease.circle.fill"
-                        : "line.3.horizontal.decrease.circle")
-                }
-                .autoClosingPopover(isPresented: $showFilters, arrowEdge: .bottom) {
-                    FilterPanelView(filters: filters)
+                // One filter button: the Inbox's Unread Only takes the place
+                // of the ticket filters, which don't apply to it.
+                if viewMode == .inbox {
+                    Toggle(isOn: $inboxUnreadOnly) {
+                        Label("Unread Only", systemImage: "line.3.horizontal.decrease")
+                    }
+                    .help(inboxUnreadOnly ? "Show all comments" : "Show only unread comments")
+                } else {
+                    Button(action: { showFilters.toggle() }) {
+                        Label("Filters", systemImage: "line.3.horizontal.decrease")
+                    }
+                    .help("Filter tickets")
+                    .accessibilityValue(filters.hasActiveFilters ? "On" : "Off")
+                    .autoClosingPopover(isPresented: $showFilters, arrowEdge: .bottom) {
+                        FilterPanelView(filters: filters)
+                    }
                 }
 
                 Button(action: { showCreateTicket = true }) {
@@ -1075,7 +1135,7 @@ struct TicketsView: View {
                 ContentUnavailableView.search(text: searchText)
             } else {
                 ContentUnavailableView {
-                    Label("No Matching Tickets", systemImage: "line.3.horizontal.decrease.circle")
+                    Label("No Matching Tickets", systemImage: "line.3.horizontal.decrease")
                 } description: {
                     Text(assignedToMe ? "No open tickets are assigned to you." : "No tickets match the current filters.")
                 } actions: {
@@ -1113,6 +1173,17 @@ struct TicketsView: View {
         if viewMode == .inbox { startInbox(scanNow: true) }
     }
 
+    private func leaveInbox() {
+        if viewMode == .inbox { viewMode = .table }
+    }
+
+    /// Tickets known to be someone else's, whose comments the Inbox leaves out
+    /// under Assigned to Me. A ticket that isn't loaded keeps its comments.
+    private var othersTicketIds: Set<Int> {
+        guard assignedToMe, let me = appState.tdxMe else { return [] }
+        return Set(appState.cachedTickets.filter { !$0.isAssigned(to: me) }.compactMap(\.id))
+    }
+
     /// Inbox mode: the comments in the list's place, the ticket beside them.
     private var ticketsInboxView: some View {
         DetailSplitView(fraction: $detailFraction, showsDetail: selectedTicket != nil) {
@@ -1120,6 +1191,8 @@ struct TicketsView: View {
                 inbox: appState.ticketInbox,
                 requiresSignIn: appState.requiresTdxSsoLogin,
                 openTicketId: selectedId,
+                hiddenTicketIds: othersTicketIds,
+                showAll: { assignedToMe = false },
                 onSelect: { item in
                     selectedTicketIds = [item.ticketId]
                     focusFeedEntryId = item.id
@@ -1623,7 +1696,8 @@ struct TicketsView: View {
                                 .id("workflow-\(ticketId)")
                                 Divider().padding(.vertical, 8)
                                 TicketTasksView(ticketId: ticketId, service: appState.tdxService,
-                                                refreshToken: ticketActivityRevision) {
+                                                refreshToken: ticketActivityRevision,
+                                                onActionsWidth: { taskActionsWidth = $0 }) {
                                     ticketChanged(ticketId)
                                 }
                                 .id("tasks-\(ticketId)")
@@ -1643,6 +1717,7 @@ struct TicketsView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.top, 10)
                                 .padding(.bottom)
+                                .id("activity")
                         } header: {
                             VStack(alignment: .leading, spacing: 0) {
                                 Divider().padding(.bottom, 8)
@@ -1651,9 +1726,22 @@ struct TicketsView: View {
                             }
                             .padding(.top, 8)
                             .background(Color(nsColor: .windowBackgroundColor))
+                            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                                activityBarHeight = $0
+                            }
                         }
                     }
                     .padding(.horizontal)
+                    }
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                        detailScrollHeight = $0
+                        alignHeldComment(proxy)
+                    }
+                    .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentSize.height }) { _, _ in
+                        alignHeldComment(proxy)
+                    }
+                    .onScrollPhaseChange { _, phase in
+                        if phase == .tracking || phase == .interacting { heldFeedEntryId = nil }
                     }
                     .onChange(of: scrollToCommentToken) { _, _ in
                         withAnimation(.easeInOut(duration: 0.25)) {
@@ -2213,20 +2301,24 @@ struct TicketsView: View {
                 if isSavingDescription {
                     ProgressView().controlSize(.small)
                 }
+                let blockedReasons = TicketBodyEditor.unavailableReasons(for: ticket.description ?? "")
                 Button(action: {
                     if isEditingDescription {
                         saveDescriptionOnly(ticket: ticket)
-                    } else {
+                    } else if blockedReasons == nil {
+                        editedDescriptionHTML = nil
                         isEditingDescription = true
-                        descriptionFocused = true
                     }
                 }) {
                     Image(systemName: isEditingDescription ? "checkmark.circle" : "pencil")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
-                .disabled(isSavingDescription)
-                .help(isEditingDescription ? "Save description" : "Edit description")
+                .disabled(isSavingDescription || (!isEditingDescription && blockedReasons != nil))
+                .help(isEditingDescription ? "Save description"
+                      : blockedReasons.map(TicketBodyEditor.notice(for:)) ?? "Edit description")
+                .accessibilityLabel(isEditingDescription ? "Save description" : "Edit description")
+                .accessibilityHint(!isEditingDescription ? (blockedReasons.map(TicketBodyEditor.notice(for:)) ?? "") : "")
 
                 if !isEditingDescription {
                     Button(action: {
@@ -2242,14 +2334,7 @@ struct TicketsView: View {
                 }
             }
             if isEditingDescription {
-                TextEditor(text: $editDescription)
-                    .appFont(.body)
-                    .frame(minHeight: 80, maxHeight: 300)
-                    .focused($descriptionFocused)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.accentColor.opacity(0.5), lineWidth: 1)
-                    )
+                TicketBodyEditor(originalHTML: ticket.description ?? "", editedHTML: $editedDescriptionHTML)
             } else {
                 let text = editDescription.trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty {
@@ -2262,9 +2347,7 @@ struct TicketsView: View {
                         .background(Color.secondary.opacity(0.06))
                         .cornerRadius(6)
                 } else {
-                    Text(text)
-                        .appFont(.body)
-                        .textSelection(.enabled)
+                    FeedBodyView(html: TdxRichBody.html(forDescription: ticket.description ?? ""), isReply: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(8)
                         .background(Color.secondary.opacity(0.06))
@@ -2279,19 +2362,12 @@ struct TicketsView: View {
     private func addCommentSection(ticket: TdxTicket) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Group {
-                CommentTextEditor(
-                    text: $newComment,
+                CommentComposerEditor(
+                    model: commentModel,
                     focusRequested: $commentFocused,
-                    fontSize: (AppTextStyle.body.basePointSize * CGFloat(AppFontScale.clamp(appFontScale))).rounded(),
-                    accessibilityLabel: "Comment",
+                    isDropTargeted: isCommentDropTargeted,
                     onAttach: addCommentAttachments,
                     onDropTargeted: { isCommentDropTargeted = $0 }
-                )
-                .frame(height: 80)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(isCommentDropTargeted ? Color.accentColor : Color.gray.opacity(0.3),
-                                lineWidth: isCommentDropTargeted ? 2 : 1)
                 )
 
                 if !commentAttachments.isEmpty {
@@ -2630,37 +2706,45 @@ struct TicketsView: View {
     /// feed below is showing. Scrolling either of those away leaves you reading
     /// a list with no label on it.
     private var activityHeader: some View {
-        HStack(spacing: 10) {
-            Text("Activity")
-                .appFont(.headline)
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) { isCommentSectionExpanded.toggle() }
-                if isCommentSectionExpanded { commentFocused = true }
-            } label: {
-                Label(hasCommentDraft && !isCommentSectionExpanded ? "Add Comment (Draft)" : "Add Comment",
-                      systemImage: "square.and.pencil")
+        // In a pane too narrow for one row, the filter moves below the title.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                activityTitle
+                Spacer(minLength: 10)
+                // As wide as the Tasks row's buttons above, so their edges line up.
+                ActivityFilterControl(selection: $feedFilter, minimumWidth: taskActionsWidth ?? 0)
             }
-            .help(isCommentSectionExpanded ? "Close the comment editor" : "Write a comment")
-            Spacer()
-            Picker("", selection: $feedFilter) {
-                Text("Comments").tag(FeedFilterType.comments)
-                Text("Edits").tag(FeedFilterType.edits)
-                Text("Status").tag(FeedFilterType.statusChanges)
-                Text("All").tag(FeedFilterType.all)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) { activityTitle }
+                ActivityFilterControl(selection: $feedFilter)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 320)
         }
+    }
+
+    @ViewBuilder
+    private var activityTitle: some View {
+        Text("Activity")
+            .appFont(.headline)
+        Button {
+            withAnimation(.easeInOut(duration: 0.15)) { isCommentSectionExpanded.toggle() }
+            if isCommentSectionExpanded { commentFocused = true }
+        } label: {
+            Label(hasCommentDraft && !isCommentSectionExpanded ? "Add Comment (Draft)" : "Add Comment",
+                  systemImage: "square.and.pencil")
+        }
+        .help(isCommentSectionExpanded ? "Close the comment editor" : "Write a comment")
     }
 
     /// Writing a comment or a reply: automatic refreshes wait until it is
     /// posted or put away, so nothing is redrawn under the cursor.
+    private var isTypingAnywhere: Bool { commentModel.isTyping() || replyDrafts.isTyping() }
+
     private var isComposing: Bool {
         hasCommentDraft || replyingToEntryId != nil || postingReplyEntryId != nil || isAddingComment
     }
 
     private var hasCommentDraft: Bool {
-        !newComment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !commentAttachments.isEmpty
+        commentHasText || !commentAttachments.isEmpty
     }
 
     private var activityFeed: some View {
@@ -2708,35 +2792,54 @@ struct TicketsView: View {
         }
     }
 
-    /// Open the Inbox's comment where it sits in the activity. The activity is
-    /// at the end of a lazy stack, so the Add Comment anchor beside it is
-    /// reached first and the comment a moment later, once it is laid out.
+    /// Open the Inbox's comment where it sits in the activity, just below the
+    /// pinned Activity bar. It is held there for a moment, because Workflow,
+    /// Tasks and the description load above it and push it down.
     private func scrollToFocusedComment(_ proxy: ScrollViewProxy) {
         guard let target = focusFeedEntryId, ticketFeed.contains(where: { $0.id == target }) else { return }
         focusFeedEntryId = nil
-        if !filteredFeed.contains(where: { $0.id == target }) { feedFilter = .all }
-        proxy.scrollTo("addComment", anchor: .top)
+        revealedFeedEntryId = target
+        feedFilter = .comments
+        // The activity is at the end of a lazy stack: reaching it lays it out,
+        // and only then can the comment itself be scrolled to.
+        proxy.scrollTo("activity", anchor: .top)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
-            withAnimation(.easeInOut(duration: 0.25)) {
-                proxy.scrollTo("feed-\(target)", anchor: .top)
-            }
+            guard revealedFeedEntryId == target else { return }
+            heldFeedEntryId = target
             highlightedFeedEntryId = target
+            alignHeldComment(proxy)
             try? await Task.sleep(for: .seconds(2))
+            if heldFeedEntryId == target { heldFeedEntryId = nil }
             if highlightedFeedEntryId == target {
                 withAnimation(.easeOut(duration: 0.6)) { highlightedFeedEntryId = nil }
             }
         }
     }
 
+    /// Put the held comment's top edge below the Activity bar. `scrollTo`
+    /// ignores pinned headers, so `.top` would leave the comment under it. The
+    /// comment's marker has no height, so this fraction of the viewport is
+    /// exactly where it lands.
+    private func alignHeldComment(_ proxy: ScrollViewProxy) {
+        guard let target = heldFeedEntryId, detailScrollHeight > 0 else { return }
+        let top = min((activityBarHeight + 10) / detailScrollHeight, 1)
+        proxy.scrollTo("feed-\(target)", anchor: UnitPoint(x: 0.5, y: top))
+    }
+
     private func feedEntryRow(_ entry: TdxFeedEntry) -> some View {
-        feedEntryRowContent(entry)
-            .id("feed-\(entry.id ?? 0)")
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.accentColor.opacity(entry.id != nil && entry.id == highlightedFeedEntryId ? 0.15 : 0))
-                    .padding(-4)
-            )
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .frame(height: 0)
+                .id("feed-\(entry.id ?? 0)")
+                .accessibilityHidden(true)
+            feedEntryRowContent(entry)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.accentColor.opacity(entry.id != nil && entry.id == highlightedFeedEntryId ? 0.15 : 0))
+                        .padding(-4)
+                )
+        }
     }
 
     private func feedEntryRowContent(_ entry: TdxFeedEntry) -> some View {
@@ -2757,13 +2860,12 @@ struct TicketsView: View {
 
     private func replyComposer(for entry: TdxFeedEntry) -> some View {
         let entryId = entry.id ?? 0
-        return FeedReplyComposer(
+        return ObservedReplyDraft(model: replyDrafts.model(for: entryId), store: replyDrafts) { draft in
+            FeedReplyComposer(
             parentAuthor: entry.createdFullName,
             parentIsPrivate: entry.isPrivate == true,
-            draft: Binding(
-                get: { replyDrafts[entryId] ?? FeedReplyDraft() },
-                set: { replyDrafts[entryId] = $0.isEmpty ? nil : $0 }
-            ),
+            draft: draft,
+            commit: replyDrafts.model(for: entryId).editor,
             focusRequested: $replyFocused,
             isPosting: postingReplyEntryId == entryId,
             uploadProgress: postingReplyEntryId == entryId ? replyUploadProgress : nil,
@@ -2774,7 +2876,8 @@ struct TicketsView: View {
             onCancel: {
                 withAnimation(.easeInOut(duration: 0.15)) { replyingToEntryId = nil }
             }
-        )
+            )
+        }
     }
 
     private func openReplyComposer(_ entry: TdxFeedEntry) {
@@ -2891,6 +2994,7 @@ struct TicketsView: View {
               let category = TicketFilterCategory(rawValue: link.category) else { return }
         appState.navigateToModuleFilter = nil
         filters.selectedValues[category] = [resolveFilterValue(link.value, in: filters.availableValues[category])]
+        leaveInbox()
     }
 
     // MARK: - Data Loading
@@ -2989,12 +3093,14 @@ struct TicketsView: View {
         let healthy = feedLoadError == nil && !detailLoadFailed
         let listInterval: TimeInterval = ticketsLoadError != nil ? 300 : returning ? 30 : 120
         let detailInterval: TimeInterval = !healthy ? 300 : returning ? 10 : 45
-        if now.timeIntervalSince(lastAutomaticListRefresh) >= listInterval, !isLoading {
+        // A refresh waits for a pause in typing, then runs on the next tick.
+        let typing = isTypingAnywhere
+        if now.timeIntervalSince(lastAutomaticListRefresh) >= listInterval, !isLoading, !typing {
             lastAutomaticListRefresh = now
             loadTickets()
         }
         if now.timeIntervalSince(lastAutomaticDetailRefresh) >= detailInterval, let id = selectedId,
-           !isComposing, !isLoadingDetail, !isLoadingFeed, !hasEdits, !isEditingDescription, !isSaving, !isSavingDescription, !isAddingContact {
+           !isComposing, !typing, !isLoadingDetail, !isLoadingFeed, !hasEdits, !isEditingDescription, !isSaving, !isSavingDescription, !isAddingContact {
             lastAutomaticDetailRefresh = now
             loadTicketDetail(ticketId: id, preservingEdits: true)
             loadTicketFeed(ticketId: id, preservingContent: true)
@@ -3029,7 +3135,7 @@ struct TicketsView: View {
         followUpRefresh?.cancel()
         followUpRefresh = Task {
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            if selectedId == ticketId, !isLoadingDetail, !isLoadingFeed {
+            if selectedId == ticketId, !isLoadingDetail, !isLoadingFeed, !isTypingAnywhere {
                 loadTicketDetail(ticketId: ticketId, preservingEdits: true)
                 loadTicketFeed(ticketId: ticketId, preservingContent: true)
             } else {
@@ -3066,6 +3172,8 @@ struct TicketsView: View {
                 guard detailLoadGate.accepts(request, selectedTicketId: selectedId),
                       appState.tdxService === service, appState.tdxMe?.uid == personUid else { return }
                 if let full {
+                    // Nothing is swapped in under a comment being typed.
+                    if preservingEdits && isTypingAnywhere { return }
                     appState.replaceCachedTicket(full)
                     if preservingEdits && (hasEdits || isEditingDescription || isSaving || isSavingDescription || isAddingContact) { return }
                     detailLoadFailed = false
@@ -3181,13 +3289,12 @@ struct TicketsView: View {
         populateEditFields(from: ticket)
     }
 
-    /// Save only the description field immediately (called when user clicks Done)
+    /// Save only the description field immediately (called when user clicks Done).
+    /// Nothing is sent while the editor reports no change, so an untouched
+    /// description is never written back.
     private func saveDescriptionOnly(ticket: TdxTicket) {
         guard let ticketId = ticket.id else { return }
-        let trimmedDesc = editDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        let origDesc = Self.decodeHtml(ticket.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard trimmedDesc != origDesc else {
+        guard let htmlDesc = editedDescriptionHTML else {
             isEditingDescription = false
             return
         }
@@ -3196,11 +3303,6 @@ struct TicketsView: View {
             isSavingDescription = true
             defer { isSavingDescription = false }
             do {
-                let htmlDesc = trimmedDesc.isEmpty ? "" : trimmedDesc
-                    .split(separator: "\n", omittingEmptySubsequences: false)
-                    .map { "<p>\($0)</p>" }
-                    .joined()
-
                 let changes: [String: Any] = [
                     "Description": htmlDesc,
                     "IsRichHtml": true
@@ -3209,6 +3311,7 @@ struct TicketsView: View {
                 if let updated = try await appState.tdxService.updateTicket(id: ticketId, updates: changes) {
                     detailedTicket = updated
                     editDescription = Self.decodeHtml(updated.description ?? "")
+                    editedDescriptionHTML = nil
                     isEditingDescription = false
                     ticketChanged(ticketId)
                 } else {
@@ -3469,7 +3572,7 @@ struct TicketsView: View {
 
             if !failures.isEmpty {
                 let attachedNote = uploaded.isEmpty ? "" : " \(uploaded.count) other file\(uploaded.count == 1 ? " was" : "s were") attached."
-                let held = submittedComment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let held = TdxComposerBody.isBlank(draft: submittedComment)
                     ? "" : " The comment was not posted."
                 let message = "Couldn't attach \(failures.count == 1 ? "a file" : "\(failures.count) files"): "
                     + failures.joined(separator: "; ") + "." + attachedNote + held
@@ -3479,7 +3582,7 @@ struct TicketsView: View {
             }
         }
 
-        guard !submittedComment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !TdxComposerBody.isBlank(draft: submittedComment) else {
             // Files only: nothing to post to the feed.
             commentPostErrors[ticketId] = nil
             if commentDrafts[ticketId]?.isEmpty == true { commentDrafts[ticketId] = nil }
@@ -3494,8 +3597,9 @@ struct TicketsView: View {
         do {
             let posted = try await appState.tdxService.addComment(
                 ticketId: ticketId,
-                comment: submittedComment,
+                comment: TdxComposerBody.html(fromDraft: submittedComment),
                 isPrivate: submittedPrivate,
+                isRichHtml: true,
                 notifyEmails: notificationEmails.isEmpty ? nil : notificationEmails
             )
             commentPostErrors[ticketId] = nil
@@ -3575,7 +3679,8 @@ struct TicketsView: View {
 
         if submitted.hasText {
             do {
-                let reply = try await appState.tdxService.replyToFeedEntry(entryId: entryId, body: submitted.text)
+                let reply = try await appState.tdxService.replyToFeedEntry(
+                    entryId: entryId, body: TdxComposerBody.html(fromDraft: submitted.text), isRichHtml: true)
                 feedPending.addReply(reply, parentId: entryId, ticketId: ticketId)
             } catch {
                 if selectionRevision == revision { saveErrorMessage = "Reply failed: \(error.localizedDescription)" }
@@ -3645,13 +3750,9 @@ struct TicketsView: View {
     /// can be private and notify people.
     private func quoteInComment(_ entry: TdxFeedEntry) {
         let author = entry.createdFullName ?? "Unknown"
-        let quoted = Self.decodeHtml(entry.body ?? "")
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { "> \($0)" }
-            .joined(separator: "\n")
-
-        let block = "> \(author) wrote:\n\(quoted)\n\n"
-        newComment = block + newComment
+        // The entry goes in as a block quote in the model, formatting kept,
+        // ahead of anything already typed.
+        newComment = TdxComposerBody.draft(quoting: entry.body ?? "", author: author, onto: newComment)
         isCommentPrivate = isCommentPrivate || entry.isPrivate == true
         // The comment box folds by default and sits above the feed, so a reply
         // has to open it and bring it back on screen before focusing.
@@ -3766,19 +3867,7 @@ struct TicketsView: View {
 
     /// Strip HTML tags and decode entities for plain-text display
     static func decodeHtml(_ html: String) -> String {
-        var result = html
-        result = result.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
-        result = result.replacingOccurrences(of: "</p>", with: "\n", options: .caseInsensitive)
-        result = result.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        result = result.replacingOccurrences(of: "&nbsp;", with: " ")
-        result = result.replacingOccurrences(of: "&amp;", with: "&")
-        result = result.replacingOccurrences(of: "&lt;", with: "<")
-        result = result.replacingOccurrences(of: "&gt;", with: ">")
-        result = result.replacingOccurrences(of: "&quot;", with: "\"")
-        result = result.replacingOccurrences(of: "&#39;", with: "'")
-        result = result.replacingOccurrences(of: "&apos;", with: "'")
-        result = result.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+        TdxRichBody.plainText(fromHTML: html)
     }
 }
 
@@ -3789,6 +3878,9 @@ enum FeedFilterType: String, CaseIterable {
     case edits = "Edits"
     case statusChanges = "Status Changes"
     case all = "All"
+
+    /// The Activity bar's label.
+    var shortLabel: String { self == .statusChanges ? "Status" : rawValue }
 }
 
 // MARK: - Detail Row
@@ -4052,56 +4144,29 @@ struct TicketStatusBadge: View {
 
 // MARK: - View Mode Pill Toggle
 
-/// Observing the inbox here keeps badge/scanner updates out of the List and Board.
-struct TicketInboxToolbarButton: View {
-    @AppStorage(InboxBadge.settingKey) private var showInboxBadges: Bool = InboxBadge.defaultValue()
-    @ObservedObject var inbox: TicketInboxModel
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        InboxBadgeButton(isSelected: isSelected, unreadCount: inbox.unreadCount, showBadge: showInboxBadges, action: action)
-    }
-}
-
-/// The ticket workspace stays selected while its Inbox is open.
+/// Inbox, List and Board. Observing the inbox here keeps badge and scanner
+/// updates out of the ticket screen.
 struct ViewModePill: View {
+    @AppStorage(InboxBadge.settingKey) private var showInboxBadges: Bool = InboxBadge.defaultValue()
     @Binding var selection: TicketViewMode
+    @ObservedObject var inbox: TicketInboxModel
 
     var body: some View {
         SegmentedPill(
             selection: $selection,
-            options: [.table, .board],
-            label: { mode in mode == .table ? "List" : "Board" },
-            segmentWidth: nil
-        )
-    }
-}
-
-/// The Inbox toggle: a standard toolbar button, so it takes the system's
-/// glass, with Mail's red count badge on its top-trailing corner.
-struct InboxBadgeButton: View {
-    let isSelected: Bool
-    let unreadCount: Int
-    var showBadge = true
-    let action: () -> Void
-
-    var body: some View {
-        // A toggle, like Assigned to Me, so the toolbar shows when the Inbox is on.
-        Toggle(isOn: Binding(get: { isSelected }, set: { _ in action() })) {
-            Label("Inbox", systemImage: isSelected ? "envelope.fill" : "envelope")
-                .overlay(alignment: .topTrailing) {
-                    if showBadge && unreadCount > 0 {
-                        UnreadBadge(count: unreadCount)
-                            .offset(x: 8, y: -7)
-                    }
+            options: [.inbox, .table, .board],
+            label: { mode in
+                switch mode {
+                case .inbox: return "Inbox"
+                case .table: return "List"
+                case .board: return "Board"
                 }
-        }
-        .toggleStyle(.button)
-        .help(unreadCount > 0 ? "Inbox — \(unreadCount) unread" : "Inbox")
-        .accessibilityLabel("Inbox")
-        .accessibilityValue(unreadCount > 0 ? "\(unreadCount) unread" : "No unread")
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            },
+            segmentWidth: nil,
+            // The three views are one click away at any window width.
+            foldsWhenCompact: false,
+            badge: { $0 == .inbox && showInboxBadges ? inbox.unreadCount : 0 }
+        )
     }
 }
 

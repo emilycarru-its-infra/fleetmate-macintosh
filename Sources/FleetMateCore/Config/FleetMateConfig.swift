@@ -191,6 +191,12 @@ public struct FleetMateConfig: Codable {
     public var tdxAuthMethod: TdxAuthMethod = .auto
     public var tdxSsoEnabled: Bool = true  // Prefer SSO when available
     public var tdxSsoCallbackPort: Int = 8457  // Localhost callback port
+    /// Hosts the single sign-on chain may post a SAML assertion to, beyond
+    /// the TDX host itself (a separate Shibboleth service provider).
+    public var tdxSsoServiceProviderHosts: [String]?
+    /// Identity provider hosts whose pages may hand over a SAML assertion,
+    /// beyond Microsoft Entra ID's sign-in hosts.
+    public var tdxSsoIdentityProviderHosts: [String]?
     
     // SecureShell settings
     public var secureShell: SecureShellConfig?
@@ -293,6 +299,8 @@ public struct FleetMateConfig: Codable {
         case tdxAuthMethod = "tdx_auth_method"
         case tdxSsoEnabled = "tdx_sso_enabled"
         case tdxSsoCallbackPort = "tdx_sso_callback_port"
+        case tdxSsoServiceProviderHosts = "tdx_sso_service_provider_hosts"
+        case tdxSsoIdentityProviderHosts = "tdx_sso_identity_provider_hosts"
         case tdxPassword = "tdx_password"
         case tdxBeid = "tdx_beid"
         case tdxWebServicesKey = "tdx_web_services_key"
@@ -550,6 +558,8 @@ public struct FleetMateConfig: Codable {
         if let tdx = yaml["tdx"] as? [String: Any] {
             if let v = tdx["baseUrl"] as? String { config.tdxBaseUrl = v }
             if let v = tdx["appId"] as? Int { config.tdxAppId = v }
+            if let v = tdx["ssoServiceProviderHosts"] as? [String] { config.tdxSsoServiceProviderHosts = v }
+            if let v = tdx["ssoIdentityProviderHosts"] as? [String] { config.tdxSsoIdentityProviderHosts = v }
         }
 
         // Log level
@@ -739,6 +749,12 @@ public struct FleetMateConfig: Codable {
         if let v = get("tdxUsername")        { config.tdxUsername = v }
         if let v = get("tdxPassword")        { config.tdxPassword = v }
         if let v = get("tdxBeid")            { config.tdxBeid = v }
+        if let v = get("tdxSsoServiceProviderHosts") {
+            config.tdxSsoServiceProviderHosts = v.split(whereSeparator: { $0 == "\n" || $0 == "," }).map(String.init)
+        }
+        if let v = get("tdxSsoIdentityProviderHosts") {
+            config.tdxSsoIdentityProviderHosts = v.split(whereSeparator: { $0 == "\n" || $0 == "," }).map(String.init)
+        }
         if let v = get("tdxWebServicesKey")  { config.tdxWebServicesKey = v }
         if let id = getInt("tdxResponsibleGroupId") { config.tdxResponsibleGroupId = id }
         if let v = get("sshKeyPath") {
@@ -882,8 +898,33 @@ public struct FleetMateConfig: Codable {
 
 
 
-    /// Check if Snipe-IT is configured (OIDC bearer, API key, or SSO mode)
+    /// The inventory system the app, the CLI and agents use. Snipe-IT when
+    /// `inventory_backend` is unset; an unreadable value also keeps Snipe-IT,
+    /// as before the setting existed (`fleetmate inventory` reports it).
+    public var selectedInventoryBackend: InventoryBackend {
+        InventoryBackend.parse(inventoryBackend) ?? .snipe
+    }
+
+    /// True while Snipe-IT is the selected inventory backend.
+    public var usesSnipeInventory: Bool { selectedInventoryBackend == .snipe }
+
+    /// Ledgine is reachable: a URL and the operator's Entra audience (or a
+    /// scoped key). The audience reuses the operator's own sign-in.
+    public var isLedgineConfigured: Bool {
+        guard (cellarumUrl ?? "").trimmingCharacters(in: .whitespaces).isEmpty == false else { return false }
+        return (cellarumOidcAudience ?? "").isEmpty == false || (cellarumApiKey ?? "").isEmpty == false
+    }
+
+    /// The selected inventory backend is configured.
+    public var isInventoryConfigured: Bool {
+        usesSnipeInventory ? isSnipeConfigured : isLedgineConfigured
+    }
+
+    /// Check if Snipe-IT is configured (OIDC bearer, API key, or SSO mode).
+    /// False whenever another inventory backend is selected, so nothing that
+    /// checks it reaches Snipe-IT or asks for its key.
     public var isSnipeConfigured: Bool {
+        guard usesSnipeInventory else { return false }
         guard snipeUrl != nil else { return false }
         if snipeAuthMethod == .browserSSO || snipeSsoEnabled { return true }
         if (snipeOidcAudience ?? "").isEmpty == false { return true }

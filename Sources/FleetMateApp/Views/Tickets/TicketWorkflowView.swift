@@ -271,12 +271,12 @@ private struct WorkflowActionSheet: View {
             Text("This action will be recorded in the ticket's activity.")
                 .foregroundStyle(.secondary)
             Text("Comments (optional)").font(.headline)
-            TextEditor(text: $comments)
-                .font(.body)
-                .frame(minHeight: 90, maxHeight: 180)
-                .border(.separator)
-                .accessibilityLabel("Workflow action comments")
+            ComposerEditor(draft: $comments, focusRequested: .constant(false), fontStyle: .body,
+                           accessibilityLabel: "Workflow action comments", height: 130)
                 .disabled(isSubmitting)
+            Text("Workflow comments are sent as plain text, so formatting is not kept.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
@@ -306,7 +306,7 @@ private struct WorkflowActionSheet: View {
         // A network timeout may follow a committed action. Keep the sheet from
         // blindly resubmitting; the user can cancel and refresh to inspect it.
         do {
-            let comment = comments.trimmingCharacters(in: .whitespacesAndNewlines)
+            let comment = TdxComposerBody.body(fromDraft: comments).plainText.trimmingCharacters(in: .whitespacesAndNewlines)
             _ = try await service.performWorkflowAction(ticketId: ticketId, request: TdxWorkflowActionRequest(
                 stepId: selection.step.id, actionId: selection.action.id,
                 comments: comment.isEmpty ? nil : comment))

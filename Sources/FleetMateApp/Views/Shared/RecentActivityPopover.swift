@@ -44,7 +44,7 @@ struct RecentActivityToolbarButton: View {
         }
         .help("Recent activity in \(appState.selectedTab.rawValue)")
         .autoClosingPopover(isPresented: $isPresented, arrowEdge: .bottom) {
-            RecentActivityPopover(tab: appState.selectedTab, development: appState.development) {
+            RecentActivityPopover(tab: appState.selectedTab) {
                 isPresented = false
             }
             .environmentObject(appState)
@@ -57,8 +57,8 @@ struct RecentActivityToolbarButton: View {
 struct RecentActivityPopover: View {
     @EnvironmentObject var appState: AppState
     let tab: AppTab
-    @ObservedObject var development: DevelopmentModel
     let dismiss: () -> Void
+    @AppStorage("development.hideMyComments") private var hideMyComments = false
 
 
     var body: some View {
@@ -78,7 +78,7 @@ struct RecentActivityPopover: View {
                     Text(tab.rawValue).appFont(.headline).foregroundStyle(.secondary)
                     Spacer()
                     if tab == .development {
-                        Toggle("Hide mine", isOn: $development.hideMyComments)
+                        Toggle("Hide mine", isOn: $hideMyComments)
                             .toggleStyle(.checkbox)
                             .appFont(.caption)
                             .help("Hide comments you wrote")
@@ -114,31 +114,11 @@ struct RecentActivityPopover: View {
         }
     }
 
-    /// The comment feed that used to be the Development tab's Activity
-    /// sidebar: comments and reviews across every loaded pull request.
-    @ViewBuilder
+    /// Comments and reviews across every loaded pull request, newest first.
     private var developmentFeed: some View {
-        let entries = development.activity(appState: appState)
-        if entries.isEmpty {
-            emptyFeed(icon: "bubble.left.and.bubble.right",
-                      message: development.isLoadingPullRequests ? "Loading…" : "No recent comments.")
-        } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(entries) { entry in
-                        ActivityRow(
-                            entry: entry,
-                            isSelected: development.selectedPullRequest?.id == entry.pullRequest.id
-                        ) {
-                            development.segment = .pullRequests
-                            development.selectedPullRequest = entry.pullRequest
-                            appState.navigateToTab = .development
-                            dismiss()
-                        }
-                        Divider().padding(.leading, 12)
-                    }
-                }
-            }
+        FleetDevActivityFeed(devMate: appState.devMate, hideMine: hideMyComments) {
+            appState.navigateToTab = .development
+            dismiss()
         }
     }
 
@@ -163,8 +143,8 @@ struct RecentActivityPopover: View {
         if let deviceId = item.deviceId { appState.navigateToDeviceId = deviceId }
         if let assetId = item.assetId { appState.navigateToAssetId = assetId }
         if let ticketId = item.ticketId { appState.navigateToTicketId = ticketId }
-        if let workItemId = item.workItemId { appState.navigateToWorkItemId = workItemId }
         appState.navigateToTab = item.tab
+        if let workItemId = item.workItemId, item.tab == .projects { appState.devMate.openInTab(.workItem(id: workItemId)) }
         dismiss()
     }
 

@@ -128,8 +128,9 @@ final class AgentTerminalStore: ObservableObject {
         try? FileManager.default.removeItem(at: brief.sessionDirectory)
         let pullRequestSource = AzureDevOpsPullRequestSource()
         self.pullRequestSource = pullRequestSource
-        lanes = AgentLaneStore(
-            configuration: .init(termProgram: "FleetMate",
+        // Built before the store, not in a closure, since a closure here would capture self
+        // before every stored property is set.
+        var laneConfiguration: AgentLaneStore.Configuration = .init(termProgram: "FleetMate",
                                  environment: [AgentBrief.contextVariable: contextPath],
                                  baseFontSize: Self.scaledBaseFontSize(),
                                  scrollback: 50_000,
@@ -168,7 +169,11 @@ final class AgentTerminalStore: ObservableObject {
                                  // The agent workspace is FleetMate's own folder, so the New
                                  // Session menus start the default agent there in one click.
                                  mainFolder: AgentWorkspace().root,
-                                 mainFolderName: "FleetMate"),
+                                 mainFolderName: "FleetMate")
+        // A specialised app holds its own sessions over the general ones on this Mac.
+        laneConfiguration.attachPriority = 20
+        lanes = AgentLaneStore(
+            configuration: laneConfiguration,
             backends: [CommandLaneBackend(id: Self.followsDefaultID, displayName: "Default Agent", command: "")],
             statusFeed: LaneStatusFeed(sources: [ClaudeAgentsStatusSource()].compactMap { $0 },
                                        presenceSources: [TmuxPresenceSource()]))
@@ -177,6 +182,9 @@ final class AgentTerminalStore: ObservableObject {
         // A saved or shared list from before the registry cannot bring back a
         // session from another app's folders.
         let scopeFolders = laneFolders
+        // A Codex row run by tmux closes once its own session is proved ended,
+        // for example after /exit; it never starts a session.
+        lanes.configuration.closesLaneWhenSessionEnds = { @Sendable _ in true }
         lanes.configuration.sessionScope = { @Sendable directory, host in
             scopeFolders.current.contains(directory: directory, host: host)
         }
@@ -215,6 +223,9 @@ final class AgentTerminalStore: ObservableObject {
             guard let self else { return nil }
             return self.backendID(for: self.defaultLaunch.command)
         }
+        // The Repos rows are the app's own: a sidebar reset keeps them. They
+        // stay the person's to close, and a close reaches every Mac.
+        lanes.isAppListedRow = { [weak self] lane in self?.rows[lane.id] != nil }
         lanes.willCloseLane = { [weak self] lane, attached in
             guard let self, let row = self.rows[lane.id] else { return .remove }
             // A running repository row detaches and stays; an idle one goes.
@@ -361,12 +372,16 @@ final class AgentTerminalStore: ObservableObject {
     /// Set the folders whose sessions are FleetMate's, and look for Detached
     /// sessions again when they change.
     func updateLaneFolders() {
-        // The rendered registry says which folders are this app's. The Repos
-        // workspace is every tracked checkout, so it is only the fallback.
-        let scope = AgentAppsRepoRegistry.loadCurrent().map {
+        if laneFolders.set(laneScope(baseline: workspaceFile.baseline)) { lanes.sweepForDetachedSessions() }
+    }
+
+    /// The folders whose sessions are FleetMate's. The rendered registry says
+    /// which folders are this app's. The Repos workspace is every tracked
+    /// checkout, so it is only the fallback.
+    private func laneScope(baseline: TerminalWorkspace?) -> AgentLaneScope {
+        AgentAppsRepoRegistry.loadCurrent().map {
             AgentLaneScope(registry: $0, hub: AgentHosts.load()?.hub?.name, workspaceRoot: workspace.root.path)
-        } ?? AgentLaneScope(baseline: workspaceFile.baseline, workspaceRoot: workspace.root.path)
-        if laneFolders.set(scope) { lanes.sweepForDetachedSessions() }
+        } ?? AgentLaneScope(baseline: baseline, workspaceRoot: workspace.root.path)
     }
 
     /// Get a lane ready to start: settle a row that follows the default,
@@ -615,7 +630,8 @@ final class AgentTerminalStore: ObservableObject {
             }
         }
         if first == nil && show == nil { return }
-        if let first { lanes.open(first, focus: true, origin: origin) }
+        // The person opening a workspace from the menu starts its first session; one opened at launch is only shown.
+        if let first { lanes.open(first, focus: true, origin: origin, intent: origin == .person ? .resume : .select) }
         if show ?? workspace.show ?? true {
             lanes.showDock()
             isMaximized = workspace.fullWindow ?? false
@@ -739,6 +755,7 @@ final class AgentTerminalStore: ObservableObject {
             lanes.close(id, origin: .system)   // a row left the workspace
         }
         let repoIdByDirectory = repoIdsByDirectory()
+        let repoNameByDirectory = repoNamesByDirectory()
         defer {
             applyRepoIcons(adopting: true)
             dropEmptyHostSections()
@@ -759,7 +776,7 @@ final class AgentTerminalStore: ObservableObject {
                 let path = TerminalWorkspaceStore.expand(directory)
                 if saved.id == nil, let repoId = repoIdByDirectory[key] { repoIds[id] = repoId }
                 rows[id] = Row(directory: key, entryId: saved.id, label: saved.label, followsDefault: saved.command == nil)
-                let lane = AgentLane(id: id, title: saved.label ?? (path as NSString).lastPathComponent,
+                let lane = AgentLane(id: id, title: saved.label ?? repoNameByDirectory[key] ?? (path as NSString).lastPathComponent,
                                      directory: URL(fileURLWithPath: path, isDirectory: true),
                                      backendID: saved.command.map(backendID(for:)) ?? Self.followsDefaultID,
                                      isClosable: true, section: name)
@@ -808,6 +825,18 @@ final class AgentTerminalStore: ObservableObject {
             && !lanes.lanes.contains(where: { lanes.layout.section(of: $0) == name }) {
             lanes.removeSection(name)
         }
+    }
+
+    /// Each registry repository's own name (its remote's, not its folder's) by folder, so a row with no label
+    /// is titled the same on every Mac.
+    private func repoNamesByDirectory() -> [String: String] {
+        guard let document = try? RepoRegistryStore().load() else { return [:] }
+        var out: [String: String] = [:]
+        for entry in document.entries {
+            let name = entry.key.displayName.split(separator: "/").last.map(String.init) ?? entry.key.displayName
+            if !name.isEmpty { out[TerminalWorkspaceBaseline.normalized(entry.path)] = name }
+        }
+        return out
     }
 
     /// Registry id of each tracked checkout, by its folder as compared.
@@ -893,11 +922,21 @@ final class AgentTerminalStore: ObservableObject {
     }
 
     /// Rebuild the Repos workspace from the checkouts now, keeping its name
-    /// and place; every other workspace is left alone.
-    func regenerateBaselineWorkspace() {
+    /// and place; every other workspace is left alone. Returns the Repos rows
+    /// the list holds afterwards. When the rebuilt workspace would list no row
+    /// here, nothing is written and it fails, so a sidebar reset closes nothing.
+    @discardableResult
+    func regenerateBaselineWorkspace() -> SidebarRegeneration {
         guard var baseline = TerminalWorkspaceBaseline.make(from: repoCheckouts()) else {
-            workspaceFileError = "No repositories are checked out yet. Clone one in Development › Repos."
-            return
+            let message = "No repositories are checked out yet. Clone one in Development › Repos."
+            workspaceFileError = message
+            return .failed(message)
+        }
+        guard laneScope(baseline: baseline).listedSessionCount(in: baseline) > 0 else {
+            let message = "None of the \(baseline.sessionCount) checked-out repositories is one of FleetMate's, "
+                + "so the Repos workspace was left as it was."
+            workspaceFileError = message
+            return .failed(message)
         }
         writeWorkspaces { file in
             file.generateFromRepos = nil
@@ -912,7 +951,13 @@ final class AgentTerminalStore: ObservableObject {
             rows.removeValue(forKey: id)
             lanes.close(id, origin: .system)   // a row left the workspace
         }
+        updateLaneFolders()
         applyBaselineToList()
+        // The rows just closed and added again, and any an earlier close took
+        // away, are not taken away again by a close the shared list remembers.
+        let loaded = Set(rows.keys)
+        lanes.forgetSharedCloses(of: loaded)
+        return .loaded(loaded)
     }
 
     /// Add checkouts the Repos workspace lacks, keeping every edit to it.

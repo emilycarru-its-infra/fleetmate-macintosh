@@ -81,9 +81,11 @@ public struct ManageStateStore: Sendable {
             dbg.warn("Could not parse command library at \(target): \(error.localizedDescription)", category: "manage")
             return (bundled, false)
         }
+        let upgraded = CommandLibrary.upgradeRetired(&categories)
         guard usesDefault else { return (categories, false) }
 
-        if CommandLibrary.mergeMissing(into: &categories, bundled: bundled) {
+        let merged = CommandLibrary.mergeMissing(into: &categories, bundled: bundled)
+        if upgraded || merged {
             try? CommandLibrary.save(categories, to: target)
             return (categories, true)
         }

@@ -14,6 +14,8 @@ final class FakeExecutor: RemoteScriptExecutor, @unchecked Sendable {
     var replies: [String: Reply]
     var copyExit: Int32 = 0
     private(set) var scripts: [String] = []
+    private(set) var addresses: [String] = []
+    private(set) var users: [String?] = []
     private(set) var copies: [(String, String)] = []
     private var inFlight = 0
     private(set) var peakInFlight = 0
@@ -28,7 +30,7 @@ final class FakeExecutor: RemoteScriptExecutor, @unchecked Sendable {
 
     func runStreaming(script: String, address: String, username: String?, timeout: TimeInterval?,
                       onChunk: @escaping @Sendable (String) -> Void) async -> SecureShellStreamResult {
-        lock.withLock { scripts.append(script); inFlight += 1; peakInFlight = max(peakInFlight, inFlight) }
+        lock.withLock { scripts.append(script); addresses.append(address); users.append(username); inFlight += 1; peakInFlight = max(peakInFlight, inFlight) }
         defer { lock.withLock { inFlight -= 1 } }
         guard let reply = replies[address] else {
             return SecureShellStreamResult(outcome: .unreachable, exitCode: 255, stderr: "ssh: connect to host \(address) port 22: Operation timed out", duration: 0)
@@ -42,7 +44,7 @@ final class FakeExecutor: RemoteScriptExecutor, @unchecked Sendable {
     }
 
     func copyFile(localPath: String, address: String, remotePath: String, username: String?) async -> (exitCode: Int32, stderr: String) {
-        lock.withLock { copies.append((address, remotePath)) }
+        lock.withLock { copies.append((address, remotePath)); addresses.append(address); users.append(username) }
         return (copyExit, copyExit == 0 ? "" : "scp: Permission denied (publickey).")
     }
 }

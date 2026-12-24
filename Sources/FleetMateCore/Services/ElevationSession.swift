@@ -564,8 +564,11 @@ public actor ElevationSession {
         return out
     }
 
+    /// Creating a container waits for Azure to finish; everything else answers
+    /// well inside the shorter limit.
     private func runAz(_ args: [String]) async throws -> (out: String, err: String, code: Int32) {
-        let result = await ProcessRunner.run(azPath, args)
+        let limit: Duration = args.starts(with: ["container", "create"]) ? .seconds(600) : .seconds(120)
+        let result = await ProcessRunner.run(azPath, args, timeout: limit)
         if result.exitCode == -1 && result.stdout.isEmpty {
             throw ElevationError.azLaunchFailed(result.stderr)
         }

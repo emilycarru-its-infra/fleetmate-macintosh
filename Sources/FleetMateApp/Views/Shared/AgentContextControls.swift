@@ -58,8 +58,14 @@ extension AppState {
     /// while, or the repository has no checkout here, it goes on the
     /// clipboard and the agent terminal opens.
     func sendPipelineReport(_ text: String, for run: PipelineRun, anchor: NSView? = nil) {
+        sendAgentReport(text, checkout: checkoutFolder(for: run), anchor: anchor)
+    }
+
+    /// Paste a report into the lane working in `checkout`, opened if need
+    /// be; with no checkout, into the running agent or onto the clipboard.
+    func sendAgentReport(_ text: String, checkout: String?, anchor: NSView? = nil) {
         guard !AppEdition.current.isTicketsOnly else { return }
-        guard let folder = checkoutFolder(for: run) else {
+        guard let folder = checkout else {
             if !terminals.insert(text) { copyAndShowAgent(text, anchor: anchor) }
             return
         }
@@ -71,7 +77,7 @@ extension AppState {
             } == true
         }?.id ?? terminals.open(AgentLaunch(command: agentDefaultLaunch.command, directory: folder), focus: true, show: true, origin: .person)
         store.showDock()
-        store.open(id, focus: true, origin: .person)
+        store.open(id, focus: true, origin: .person, intent: .resume)   // sending the report continues the session
         Task { @MainActor [weak self] in
             for _ in 0..<60 {
                 if let session = store.sessions[id], session.programIsForeground, session.view.acceptsBracketedPaste {

@@ -68,6 +68,10 @@ public enum AuthProviderGrouping {
             if config.snipeAuthMethod == .apiKey { return .storedCredential }
             if config.snipeSsoEnabled || config.snipeAuthMethod == .browserSSO { return .browserSso }
             return .storedCredential
+        case .ledgine:
+            // The operator's own Entra token for the audience, as Snipe-IT's
+            // OIDC bearer; a scoped key otherwise.
+            return config.cellarumOidcAudience?.isEmpty == false ? .browserSso : .storedCredential
         case .tdx:
             switch config.tdxAuthMethod {
             case .serviceAccount, .userPassword: return .storedCredential
@@ -116,6 +120,8 @@ public enum AuthProviderGrouping {
         case .snipe:
             if config.snipeOidcAudience?.isEmpty == false { return "OIDC bearer" }
             return provider(for: system, config: config) == .browserSso ? "Browser SSO" : "API key"
+        case .ledgine:
+            return config.cellarumOidcAudience?.isEmpty == false ? "OIDC bearer" : "Scoped API key"
         case .tdx:
             switch config.tdxAuthMethod {
             case .serviceAccount: return "Service account"
@@ -179,7 +185,7 @@ public enum CliAccountProbe {
 
     /// Who `az` is signed in as, or nil.
     public static func azAccount() async -> CliAccount? {
-        let result = await ProcessRunner.run(ProcessRunner.resolve("az"), ["account", "show", "-o", "json"])
+        let result = await ProcessRunner.run(ProcessRunner.resolve("az"), ["account", "show", "-o", "json"], timeout: ProcessRunner.azTimeout)
         guard result.succeeded else { return nil }
         return parseAzAccount(result.stdout)
     }

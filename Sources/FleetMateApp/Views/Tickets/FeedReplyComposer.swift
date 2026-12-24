@@ -1,4 +1,5 @@
 import AppKit
+import FleetMateCore
 import SwiftUI
 
 /// A reply being written under one feed entry. Kept per entry so closing the
@@ -7,7 +8,7 @@ struct FeedReplyDraft: Equatable {
     var text = ""
     var attachments: [PendingCommentAttachment] = []
 
-    var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hasText: Bool { !TdxComposerBody.isBlank(draft: text) }
     var isEmpty: Bool { !hasText && attachments.isEmpty }
 }
 
@@ -22,6 +23,9 @@ struct FeedReplyComposer: View {
     let parentAuthor: String?
     let parentIsPrivate: Bool
     @Binding var draft: FeedReplyDraft
+    /// Publishes typing the editor still holds; the host flushes it before
+    /// reading the draft to post or save.
+    var commit: ComposerCommit? = nil
     @Binding var focusRequested: Bool
     let isPosting: Bool
     let uploadProgress: (done: Int, total: Int)?
@@ -40,21 +44,16 @@ struct FeedReplyComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            CommentTextEditor(
-                text: $draft.text,
+            ComposerEditor(
+                draft: $draft.text,
                 focusRequested: $focusRequested,
-                fontSize: (AppTextStyle.callout.basePointSize * CGFloat(AppFontScale.clamp(appFontScale))).rounded(),
+                fontStyle: .callout,
                 accessibilityLabel: replyLabel,
+                height: 76,
+                isDropTargeted: isDropTargeted,
                 onAttach: addAttachments,
-                onDropTargeted: { isDropTargeted = $0 }
-            )
-            .frame(height: 64)
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.6))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(isDropTargeted ? Color.accentColor : Color.gray.opacity(0.3),
-                            lineWidth: isDropTargeted ? 2 : 1)
+                onDropTargeted: { isDropTargeted = $0 },
+                commit: commit
             )
 
             if !draft.attachments.isEmpty {

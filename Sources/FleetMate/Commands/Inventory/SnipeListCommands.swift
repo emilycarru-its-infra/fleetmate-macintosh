@@ -7,8 +7,18 @@ import Rainbow
 // models|categories|licenses|manufacturers|statuses|accessories|consumables|
 // components|activity|user`), with the same names, columns and --json switch.
 
+/// The Snipe-IT client for `fleetmate snipe`, which runs only while Snipe-IT
+/// is the selected inventory backend.
+func selectedSnipeService(_ config: FleetMateConfig) throws -> SnipeService {
+    if let message = SnipeService.notSelectedMessage(config) {
+        print(message.yellow)
+        throw ExitCode.failure
+    }
+    return SnipeService(config: config)
+}
+
 private func snipeService() throws -> SnipeService {
-    let service = SnipeService(config: try FleetMateConfig.load())
+    let service = try selectedSnipeService(try FleetMateConfig.load())
     guard service.isConfigured else {
         print("Snipe-IT not configured. Set SNIPE_URL and SNIPE_API_KEY.".red)
         throw ExitCode.failure

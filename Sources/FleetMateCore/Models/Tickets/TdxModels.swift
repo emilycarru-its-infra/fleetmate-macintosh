@@ -93,11 +93,29 @@ public struct TdxTicket: Codable, Identifiable, Sendable, Equatable, Hashable {
     }
 
     static func parseDate(_ value: String) -> Date? {
+        if let date = fractionalDateFormatter.date(from: value) { return date }
+        return plainDateFormatter.date(from: value)
+    }
+
+    // Made once: building an ISO8601DateFormatter costs far more than parsing,
+    // and this runs for every inbox row, ticket and comment on every redraw.
+    // Parsing with a shared ISO8601DateFormatter is thread-safe.
+    private static let fractionalDateFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
+        return formatter
+    }()
+    private static let plainDateFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        return formatter
+    }()
+
+    /// Whether this person is the ticket's responsible one: by UID when both
+    /// carry one, otherwise by name.
+    public func isAssigned(to person: TdxPerson) -> Bool {
+        if let uid = person.uid, let responsible = responsibleUid { return uid == responsible }
+        return person.fullName != nil && responsibleFullName == person.fullName
     }
 
     /// The parent ticket's ID, or nil when the ticket has no parent.

@@ -188,7 +188,7 @@ final class AgentTerminalStore: ObservableObject {
         lanes.configuration.sessionScope = { @Sendable directory, host in
             scopeFolders.current.contains(directory: directory, host: host)
         }
-        lanes.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
+        lanes.windowChanges.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subscriptions)
         lanes.onNewLane = { [weak self] in self?.open(self?.defaultLaunch ?? .shell, origin: .person) }   // the New Lane command
         // A notification, the inbox or Jump to Unread brings the terminal up.
         lanes.onShowLane = { [weak self] _ in self?.lanes.showDock() }

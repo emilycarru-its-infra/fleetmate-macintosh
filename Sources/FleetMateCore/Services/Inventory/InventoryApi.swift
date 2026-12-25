@@ -60,6 +60,15 @@ public struct SnipeTargetListCheck: Equatable, Sendable {
         }
         return SnipeTargetListCheck(lines: lines, refused: refused)
     }
+
+    /// The same check for the backend the targets are really read from. An
+    /// unreadable `inventory_backend` value falls back to Snipe-IT there, so
+    /// it must be held back here as well.
+    public static func check(config: FleetMateConfig, fromInventory: Bool,
+                             confirm: Bool, accepted: Bool) -> SnipeTargetListCheck? {
+        check(backend: config.selectedInventoryBackend, fromInventory: fromInventory,
+              confirm: confirm, accepted: accepted)
+    }
 }
 
 public enum InventoryApiError: LocalizedError {

@@ -95,8 +95,8 @@ struct WipeCommand: AsyncParsableCommand {
         // on every run, on stderr so --json stays parseable, and refuse to act
         // on them until the operator has said the list was read.
         if location != nil || model != nil,
-           let backend = try? InventoryBackend.configured(FleetMateConfig.load()),
-           let check = SnipeTargetListCheck.check(backend: backend, fromInventory: true,
+           let config = try? FleetMateConfig.load(),
+           let check = SnipeTargetListCheck.check(config: config, fromInventory: true,
                                                   confirm: confirm, accepted: acceptSnipeList) {
             for line in check.lines { FileHandle.standardError.write(Data((line + "\n").utf8)) }
             if check.refused {

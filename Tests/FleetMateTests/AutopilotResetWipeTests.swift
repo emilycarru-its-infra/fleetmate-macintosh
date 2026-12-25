@@ -39,6 +39,17 @@ final class SnipeTargetListCheckTests: XCTestCase {
         }
     }
 
+    func testAnUnreadableBackendValueReadsSnipeAndIsHeldBack() {
+        var config = FleetMateConfig()
+        for value in ["ledgin", "other", "", nil] as [String?] {
+            config.inventoryBackend = value
+            let check = SnipeTargetListCheck.check(config: config, fromInventory: true, confirm: true, accepted: false)
+            XCTAssertEqual(check?.refused, true, "inventory_backend \(value ?? "unset")")
+        }
+        config.inventoryBackend = "ledgine"
+        XCTAssertNil(SnipeTargetListCheck.check(config: config, fromInventory: true, confirm: true, accepted: false))
+    }
+
     func testALedgineListIsNotHeldBack() {
         XCTAssertNil(SnipeTargetListCheck.check(backend: .ledgine, fromInventory: true, confirm: true, accepted: false))
     }

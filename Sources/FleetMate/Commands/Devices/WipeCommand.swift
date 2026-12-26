@@ -59,6 +59,9 @@ struct WipeCommand: AsyncParsableCommand {
     @Flag(help: "Required to actually act; without it this is a dry run")
     var confirm: Bool = false
 
+    @Flag(help: "Required with --confirm when --location or --model read their targets from Snipe-IT, whose list may no longer be kept up to date")
+    var acceptSnipeList: Bool = false
+
     @Flag(help: "Output as JSON")
     var json: Bool = false
 
@@ -87,6 +90,22 @@ struct WipeCommand: AsyncParsableCommand {
             print("Refusing: \(invalid.count) target(s) are not valid serial numbers (letters and digits only):".red)
             for bad in invalid { print("  \(bad)") }
             throw ExitCode.failure
+        }
+        // Targets read from Snipe-IT are only as current as Snipe-IT is. Say so
+        // on every run, on stderr so --json stays parseable, and refuse to act
+        // on them until the operator has said the list was read.
+        if location != nil || model != nil,
+           let config = try? FleetMateConfig.load(),
+           let check = SnipeTargetListCheck.check(config: config, fromInventory: true,
+                                                  confirm: confirm, accepted: acceptSnipeList) {
+            for line in check.lines { FileHandle.standardError.write(Data((line + "\n").utf8)) }
+            if check.refused {
+                if json {
+                    struct NotAccepted: Encodable { let error: String; let message: String }
+                    try printLifecycleJSON(NotAccepted(error: "snipe-list-not-accepted", message: check.lines.last ?? ""))
+                }
+                throw ExitCode.failure
+            }
         }
         guard targets.count <= max else {
             print("\(targets.count) targets exceeds the --max ceiling of \(max).".red)

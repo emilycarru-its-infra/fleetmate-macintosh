@@ -441,6 +441,29 @@ final class LedgineInventoryTests: XCTestCase {
         XCTAssertEqual(asset.statusLabel?.statusMeta, "deployable")
     }
 
+    func testAnythingCheckedOutIsDeployedAsInSnipe() throws {
+        var item = Self.item(number: 4)
+        item["assignee"] = NSNull()
+        item["status"] = ["name": "Active", "stage": "in_stock"]
+        let loans: [([String: Any], String, String)] = [
+            (["person": ["name": "Example Person"]], "Example Person", "user"),
+            (["person": NSNull(), "location": ["name": "Room 101"]], "Room 101", "location"),
+            (["location": NSNull(), "target_item": ["asset_tag": "EXAMPLE-002"]], "EXAMPLE-002", "asset"),
+        ]
+        for (loan, name, type) in loans {
+            item["open_loan"] = loan
+            let asset = try XCTUnwrap(LedgineAssetMapping.asset(from: item))
+            XCTAssertEqual(asset.assignedTo?.name, name)
+            XCTAssertEqual(asset.assignedTo?.type, type)
+            XCTAssertEqual(asset.statusLabel?.statusMeta, "deployed")
+            XCTAssertEqual(asset.statusLabel?.name, "Active", "The status keeps its own name")
+        }
+        item["open_loan"] = NSNull()
+        let free = try XCTUnwrap(LedgineAssetMapping.asset(from: item))
+        XCTAssertNil(free.assignedTo)
+        XCTAssertEqual(free.statusLabel?.statusMeta, "deployable")
+    }
+
     func testItemWithoutANumberIsSkipped() {
         var item = Self.item(number: 1)
         item.removeValue(forKey: "number")

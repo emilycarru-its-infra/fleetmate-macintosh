@@ -163,13 +163,6 @@ struct GlobalSearchToolbarField: View {
                 loadingSource = nil
                 results = GlobalSearchScanner.search(trimmed, appState: appState)
             }
-            if appState.config.isInventoryConfigured, !appState.isWholeInventoryCacheValid {
-                loadingSource = "Inventory"
-                await appState.loadWholeInventory()
-                guard !Task.isCancelled else { return }
-                loadingSource = nil
-                results = GlobalSearchScanner.search(trimmed, appState: appState)
-            }
             if let row = await GlobalSearchRouter.workItemLookup(for: trimmed, appState: appState, existing: results),
                !Task.isCancelled {
                 results.insert(row, at: 0)

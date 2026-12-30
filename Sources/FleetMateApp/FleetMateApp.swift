@@ -321,11 +321,12 @@ class AppState: ObservableObject {
     // Data caches with timestamps to avoid reloading on tab switches
     
     @Published var cachedDevices: [IntuneDevice] = []
-    /// The assets the Inventory tab lists (`InventoryScope`).
+    /// The assets the Inventory tab lists and search finds (`InventoryScope`).
     @Published var cachedAssets: [SnipeAsset] = []
     /// Every asset in the inventory, for the Devices tab's "Missing from
-    /// Inventory" check and Search Everything. Read only when one of them
-    /// needs it; see `loadWholeInventory()`.
+    /// Inventory" check: phones and tablets are enrolled too, and the scoped
+    /// list would report each of them missing. Read when that tab opens; see
+    /// `loadWholeInventory()`.
     @Published var wholeInventory: [SnipeAsset] = []
     /// Why the assets could not be loaded, or nil. The Inventory widgets show
     /// it instead of "No asset data".

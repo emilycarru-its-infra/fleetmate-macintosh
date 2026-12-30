@@ -93,7 +93,7 @@ enum GlobalSearchScanner {
         var results: [GlobalSearchResult] = []
         results += devices(query, appState.cachedDevices)
         results += reportingDevices(query, appState.reporting.session.devices.map(ReportingHost.record))
-        results += assets(query, appState.wholeInventory.isEmpty ? appState.cachedAssets : appState.wholeInventory)
+        results += assets(query, appState.cachedAssets)
         results += tickets(query, appState.cachedTickets)
         results += workItems(query, appState.cachedWorkItems)
         if !AppEdition.current.isTicketsOnly {

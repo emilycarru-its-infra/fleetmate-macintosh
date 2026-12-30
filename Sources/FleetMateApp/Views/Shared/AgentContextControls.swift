@@ -36,7 +36,7 @@ extension AppState {
         guard !contexts.isEmpty else { return }
         if !terminals.insert(AgentContextRenderer.render(contexts)) {
             AgentContextPasteboard.write(contexts, anchor: anchor)
-            terminals.show(defaultLaunch: agentDefaultLaunch)
+            terminals.showDocked(defaultLaunch: agentDefaultLaunch)
         }
     }
 }
@@ -76,8 +76,11 @@ extension AppState {
                 AgentLaneStore.canonicalFolder($0).path == key
             } == true
         }?.id ?? terminals.open(AgentLaunch(command: agentDefaultLaunch.command, directory: folder), focus: true, show: true, origin: .person)
-        store.showDock()
-        store.open(id, focus: true, origin: .person, intent: .resume)   // sending the report continues the session
+        // Sending the report continues the session, docked beside the page.
+        if !store.dockAgent(id, intent: .resume) {
+            store.showDock()
+            store.open(id, focus: true, origin: .person, intent: .resume)
+        }
         Task { @MainActor [weak self] in
             for _ in 0..<60 {
                 if let session = store.sessions[id], session.programIsForeground, session.view.acceptsBracketedPaste {
@@ -93,7 +96,7 @@ extension AppState {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         ClipboardPreview.show(text, heading: "No agent was ready, so this is on the clipboard", anchor: anchor)
-        terminals.show(defaultLaunch: agentDefaultLaunch)
+        terminals.showDocked(defaultLaunch: agentDefaultLaunch)
     }
 }
 
@@ -115,13 +118,13 @@ struct AgentContextMenuItems: View {
         Button {
             AgentContextPasteboard.write(contexts)
         } label: {
-            Label("Copy for Agent", systemImage: ContentView.agentSymbol)
+            Label("Copy for Agent", systemImage: "doc.on.doc")
         }
         .disabled(contexts.isEmpty)
         Button {
             appState.sendToAgent(contexts)
         } label: {
-            Label("Send to Agent", systemImage: "arrow.down.to.line")
+            Label("Send to Agent", systemImage: ContentView.agentSymbol)
         }
         .disabled(contexts.isEmpty)
     }

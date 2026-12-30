@@ -458,7 +458,8 @@ final class AgentTerminalStore: ObservableObject {
         let lane = AgentLane(id: UUID().uuidString, title: launch.label, directory: folder,
                              backendID: backend, isClosable: true, section: section)
         lanes.add(lane, focus: focus, open: start, origin: origin)
-        if show { lanes.showDock() }
+        // A session the person starts from a page opens docked beside it.
+        if show, origin != .person || !lanes.dockAgent(lane.id) { lanes.showDock() }
         return lane.id
     }
 
@@ -484,6 +485,11 @@ final class AgentTerminalStore: ObservableObject {
         } else {
             open(defaultLaunch, origin: .system)
         }
+    }
+
+    /// Show the agent docked beside the page, for something to paste into it; with none chosen yet, the panel.
+    func showDocked(defaultLaunch: AgentLaunch) {
+        if lanes.selected == nil || !lanes.dockAgent() { show(defaultLaunch: defaultLaunch) }
     }
 
     /// Whether the tracked or synced repositories gave the list any rows.
@@ -514,8 +520,11 @@ final class AgentTerminalStore: ObservableObject {
     func insert(_ text: String) -> Bool {
         let order = [lanes.selected].compactMap { $0 } + lanes.displayOrder.compactMap { lanes.sessions[$0.id] }
         guard let session = order.first(where: { $0.programIsForeground && $0.view.acceptsBracketedPaste }) else { return false }
-        lanes.open(session.id, origin: .person)   // the person's Send to Agent
-        lanes.showDock()
+        // The person's Send to Agent: docked beside the page it came from.
+        if !lanes.dockAgent(session.id) {
+            lanes.open(session.id, origin: .person)
+            lanes.showDock()
+        }
         return session.send(text)
     }
 

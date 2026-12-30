@@ -335,6 +335,37 @@ final class LedgineInventoryTests: XCTestCase {
         XCTAssertEqual(fake.calls.first?.query["limit"], ["500"])
     }
 
+    func testTheInventoryTabAsksLedgineForItsClassesOnly() async throws {
+        let fake = FakeTransport()
+        fake.answer = { call in
+            guard call.path == "items" else {
+                return Self.json([["id": "c-laptop", "name": "Laptop"], ["id": "c-port", "name": "Network port"],
+                                  ["id": "c-display", "name": "Display"], ["id": "c-tablet", "name": "Graphics Tablet"],
+                                  ["id": "c-lower", "name": "desktop"], ["id": "c-desktop", "name": "Desktop"],
+                                  ["id": "c-laptop-2", "name": "Laptop"]])
+            }
+            let offset = Int(call.query["offset"]?.first ?? "0") ?? 0
+            return Self.json((0..<(offset == 0 ? LedgineInventoryService.pageSize : 2)).map { Self.item(number: offset + $0 + 1) })
+        }
+        let assets = try await LedgineInventoryService(config: ledgineConfig(), transport: fake).fetchInventoryAssets()
+        XCTAssertEqual(assets.count, LedgineInventoryService.pageSize + 2)
+        XCTAssertEqual(fake.calls.map(\.path), ["classes", "items", "items"])
+        for call in fake.calls.dropFirst() {
+            XCTAssertEqual(call.query["class"], ["c-laptop", "c-display", "c-desktop", "c-laptop-2"])
+        }
+    }
+
+    func testTheInventoryTabNeverFallsBackToEveryAsset() async {
+        let fake = FakeTransport()
+        fake.answer = { _ in Self.json([["id": "c-port", "name": "Network port"]]) }
+        do {
+            _ = try await LedgineInventoryService(config: ledgineConfig(), transport: fake).fetchInventoryAssets()
+            XCTFail("No class matched, yet assets were returned")
+        } catch {
+            XCTAssertEqual(fake.calls.map(\.path), ["classes"], "Items were never requested")
+        }
+    }
+
     func testLookupByTagAndMissingSerial() async throws {
         let fake = FakeTransport()
         fake.answer = { call in

@@ -620,7 +620,7 @@ struct AssetsView: View {
             defer { isLoading = false }
 
             do {
-                let fetchedAssets = try await appState.inventorySource.fetchAllAssets()
+                let fetchedAssets = try await appState.inventorySource.fetchInventoryAssets()
                 print("[AssetsView] Loaded \(fetchedAssets.count) assets")
                 appState.updateAssetsCache(fetchedAssets)
             } catch {

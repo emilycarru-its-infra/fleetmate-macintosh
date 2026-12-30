@@ -101,7 +101,7 @@ private struct DevicesContentView: View {
     /// Each discrepancy check speaks only once both systems it compares
     /// have loaded.
     private var discrepancySources: DeviceDiscrepancy.Sources {
-        let inventory = Set(appState.cachedAssets.compactMap(\.serial).map(AppleOrgJoin.normalize).filter { !$0.isEmpty })
+        let inventory = Set(appState.wholeInventory.compactMap(\.serial).map(AppleOrgJoin.normalize).filter { !$0.isEmpty })
         return DeviceDiscrepancy.Sources(
             autopilotRead: autopilot.lastLoaded != nil && !autopilot.isLoading,
             appleOrgsRead: appleOrg.hasProfile && appleOrg.lastLoaded != nil && !appleOrg.isLoading,
@@ -272,13 +272,14 @@ private struct DevicesContentView: View {
                 selectedDeviceIds = [id]
                 appState.navigateToDeviceId = nil
             }
+            await appState.loadWholeInventory()
         }
         .onReceive(appState.$cachedDevices) { _ in DispatchQueue.main.async { rebuildRows() } }
         .onChange(of: appleOrg.devices) { _, _ in rebuildRows() }
         .onChange(of: appleOrg.servers) { _, _ in rebuildRows() }
         .onChange(of: appleOrg.profiles) { _, _ in rebuildRows() }
         .onReceive(autopilot.$identities) { _ in DispatchQueue.main.async { rebuildRows() } }
-        .onReceive(appState.$cachedAssets) { _ in DispatchQueue.main.async { rebuildRows() } }
+        .onReceive(appState.$wholeInventory) { _ in DispatchQueue.main.async { rebuildRows() } }
         .onChange(of: serialLookup) { _, _ in applyLookup() }
         .onAppear {
             if let saved = try? JSONDecoder().decode(TableColumnCustomization<DeviceListRow>.self, from: columnCustomizationData) {

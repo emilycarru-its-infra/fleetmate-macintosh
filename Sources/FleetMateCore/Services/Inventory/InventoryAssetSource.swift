@@ -126,6 +126,13 @@ public enum InventoryTargetLookup: Equatable, Sendable {
     }
 }
 
+/// What the app's Inventory tab lists. Ledgine holds every kind of asset,
+/// network ports and websites included; the tab is for computers and displays.
+public enum InventoryScope {
+    /// The Ledgine class names the tab shows, spelled as Ledgine names them.
+    public static let classNames: Set<String> = ["Display", "Laptop", "Desktop"]
+}
+
 /// Asset reads and the few writes the app, the device lookup and the wipe
 /// command make, on whichever inventory backend is selected. Rows come back in
 /// the Snipe-IT shape the views already render; Ledgine's are mapped into it
@@ -137,7 +144,11 @@ public protocol InventoryAssetSource: AnyObject {
     /// The asset's page in the backend's own web app, when it has one.
     func webUrl(forAssetId id: Int) -> URL?
 
+    /// Every asset the backend holds, whatever its kind.
     func fetchAllAssets() async throws -> [SnipeAsset]
+    /// The assets the Inventory tab lists: on Ledgine only those in
+    /// `InventoryScope.classNames`, filtered by the server.
+    func fetchInventoryAssets() async throws -> [SnipeAsset]
     func fetchAsset(id: Int) async throws -> SnipeAsset?
     func fetchAsset(tag: String) async throws -> SnipeAsset?
     func fetchAsset(serial: String) async throws -> SnipeAsset?
@@ -187,6 +198,7 @@ extension SnipeService: InventoryAssetSource {
     }
 
     public func fetchAllAssets() async throws -> [SnipeAsset] { try await getAllAssets() }
+    public func fetchInventoryAssets() async throws -> [SnipeAsset] { try await getAllAssets() }
     public func fetchAsset(id: Int) async throws -> SnipeAsset? { try await getAsset(id: id) }
     public func fetchAsset(tag: String) async throws -> SnipeAsset? { try await getAssetByTag(tag) }
     public func fetchAsset(serial: String) async throws -> SnipeAsset? { try await getAssetBySerial(serial) }

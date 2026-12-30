@@ -321,7 +321,12 @@ class AppState: ObservableObject {
     // Data caches with timestamps to avoid reloading on tab switches
     
     @Published var cachedDevices: [IntuneDevice] = []
+    /// The assets the Inventory tab lists (`InventoryScope`).
     @Published var cachedAssets: [SnipeAsset] = []
+    /// Every asset in the inventory, for the Devices tab's "Missing from
+    /// Inventory" check and Search Everything. Read only when one of them
+    /// needs it; see `loadWholeInventory()`.
+    @Published var wholeInventory: [SnipeAsset] = []
     /// Why the assets could not be loaded, or nil. The Inventory widgets show
     /// it instead of "No asset data".
     @Published var assetsLoadError: String?
@@ -391,6 +396,8 @@ class AppState: ObservableObject {
     // Cache timestamps
     private var devicesCacheTime: Date?
     private var assetsCacheTime: Date?
+    private var wholeInventoryCacheTime: Date?
+    private var wholeInventoryLoad: Task<Void, Never>?
     private var ticketsCacheTime: Date?
     private var workItemsCacheTime: Date?
     private var myWorkItemsCacheTime: Date?
@@ -599,6 +606,7 @@ class AppState: ObservableObject {
     func invalidateAllCaches() {
         devicesCacheTime = nil
         assetsCacheTime = nil
+        wholeInventoryCacheTime = nil
         ticketsCacheTime = nil
         workItemsCacheTime = nil
         myWorkItemsCacheTime = nil
@@ -606,6 +614,7 @@ class AppState: ObservableObject {
         groupsCacheTime = nil
         cachedDevices = []
         cachedAssets = []
+        wholeInventory = []
         cachedTickets = []
         cachedWorkItems = []
         cachedMyWorkItems = []
@@ -649,6 +658,30 @@ class AppState: ObservableObject {
         assetsLoadError = nil
         cachedAssets = assets
         assetsCacheTime = Date()
+    }
+
+    var isWholeInventoryCacheValid: Bool { isCacheValid(wholeInventoryCacheTime) }
+
+    /// Read every asset into `wholeInventory` unless it is fresh. Callers at
+    /// the same time share one read. A failure keeps what was read before.
+    func loadWholeInventory() async {
+        guard config.isInventoryConfigured, !isWholeInventoryCacheValid else { return }
+        if let running = wholeInventoryLoad { return await running.value }
+        let source = inventorySource
+        let load = Task { @MainActor in
+            do {
+                let assets = try await source.fetchAllAssets()
+                // Settings changed while this was read: it is another system's list.
+                guard source === inventorySource else { return }
+                wholeInventory = assets
+                wholeInventoryCacheTime = Date()
+            } catch {
+                dbg.error("Whole inventory load FAILED: \(error)", category: "preload")
+            }
+        }
+        wholeInventoryLoad = load
+        await load.value
+        wholeInventoryLoad = nil
     }
     
     private var ticketSnapshotScope: TicketInboxScope? {
@@ -717,7 +750,10 @@ class AppState: ObservableObject {
     func invalidateDevicesCache() { devicesCacheTime = nil }
     
     /// Invalidate assets cache
-    func invalidateAssetsCache() { assetsCacheTime = nil }
+    func invalidateAssetsCache() {
+        assetsCacheTime = nil
+        wholeInventoryCacheTime = nil
+    }
     
     /// Invalidate tickets cache
     func invalidateTicketsCache() { ticketsCacheTime = nil }
@@ -956,7 +992,7 @@ class AppState: ObservableObject {
                 group.addTask { @MainActor in
                     dbg.info("Preloading assets...", category: "preload")
                     do {
-                        let assets = try await self.inventorySource.fetchAllAssets()
+                        let assets = try await self.inventorySource.fetchInventoryAssets()
                         self.updateAssetsCache(assets)
                         dbg.info("Assets preloaded: \(assets.count) assets", category: "preload")
                     } catch {

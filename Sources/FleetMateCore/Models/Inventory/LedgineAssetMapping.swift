@@ -44,18 +44,15 @@ public enum LedgineAssetMapping {
         if let name = string((item["class"] as? [String: Any])?["name"]) { out["category"] = ["name": name] }
         if let status = item["status"] as? [String: Any], let name = string(status["name"]) {
             var label: [String: Any] = ["name": name]
-            if let meta = statusMeta(forStage: string(status["stage"])) { label["status_meta"] = meta }
+            // As in Snipe-IT: anything checked out is deployed, whatever its status.
+            if let meta = holder(of: item) != nil ? "deployed" : statusMeta(forStage: string(status["stage"])) {
+                label["status_meta"] = meta
+            }
             out["status_label"] = label
         }
         if let name = place(item["location"]) { out["location"] = ["name": name] }
         if let name = place(item["home_location"]) { out["rtd_location"] = ["name": name] }
-        if let person = item["assignee"] as? [String: Any], let name = string(person["name"]) {
-            var who: [String: Any] = ["name": name, "type": "user"]
-            if let username = string(person["username"]) { who["username"] = username }
-            if let email = string(person["email"]) { who["email"] = email }
-            if let number = string(person["employee_number"]) { who["employee_number"] = number }
-            out["assigned_to"] = who
-        }
+        if let holder = holder(of: item) { out["assigned_to"] = holder }
         if let name = string((item["supplier"] as? [String: Any])?["name"]) { out["supplier"] = ["name": name] }
 
         out["purchase_date"] = date(item["purchase_date"])
@@ -92,6 +89,27 @@ public enum LedgineAssetMapping {
         }
         if !fields.isEmpty { out["custom_fields"] = fields }
         return out.filter { !($0.value is NSNull) }
+    }
+
+    /// Who or what has the item, as Snipe-IT's `assigned_to`: the assignee, or
+    /// the person, location or other asset its open loan is to; nil when it is
+    /// not checked out.
+    static func holder(of item: [String: Any]) -> [String: Any]? {
+        let loan = item["open_loan"] as? [String: Any]
+        for person in [item["assignee"], loan?["person"]] {
+            guard let person = person as? [String: Any], let name = string(person["name"]) else { continue }
+            var who: [String: Any] = ["name": name, "type": "user"]
+            if let username = string(person["username"]) { who["username"] = username }
+            if let email = string(person["email"]) { who["email"] = email }
+            if let number = string(person["employee_number"]) { who["employee_number"] = number }
+            return who
+        }
+        if let name = place(loan?["location"]) { return ["name": name, "type": "location"] }
+        if let other = loan?["target_item"] as? [String: Any],
+           let name = string(other["name"]) ?? string(other["asset_tag"]) {
+            return ["name": name, "type": "asset"]
+        }
+        return nil
     }
 
     /// Hardware and management facts Ledgine keeps as item columns, shown as

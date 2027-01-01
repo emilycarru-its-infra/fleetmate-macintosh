@@ -18,13 +18,14 @@ struct FleetAzureProjects: ProjectsProvider {
         let cli = AzureCLI(organization: services.devOpsOrganizationURL, executable: nil,
                            tokenProvider: { try services.azureToken() })
         var stock = AzureProjectsProvider(cli: cli, projects: projects, teams: .all)
-        // FleetMate offers only boards whose columns map states, and reads
-        // the 500 most recently changed items.
+        // FleetMate offers only boards whose columns map states, and shows
+        // the most recently changed items first while the rest arrive.
         stock.onlyBoardsWithStateMappings = true
         stock.listLimit = FleetAzureProjects.listLimit
         self.stock = stock
     }
 
+    /// How many items a list shows first. Every other one follows, page by page.
     static let listLimit = 500
 
     var vocabulary: ProjectsVocabulary { stock.vocabulary }
@@ -71,6 +72,10 @@ struct FleetAzureProjects: ProjectsProvider {
         try await stock.items(in: container, options: options)
     }
     func allItems(options: WorkListOptions) async throws -> WorkListResult { try await stock.allItems(options: options) }
+    func pages(of scope: WorkListScope, options: WorkListOptions) -> WorkListPages { stock.pages(of: scope, options: options) }
+    /// The Map reads a whole branch, and what waits for what, in one request each.
+    func descendants(of item: DMWorkItem) async throws -> [DMWorkItem]? { try await stock.descendants(of: item) }
+    func dependencies() async throws -> WorkDependencies { try await stock.dependencies() }
     func fieldSchema(for item: DMWorkItem) async throws -> [WorkFieldDescriptor] { try await stock.fieldSchema(for: item) }
     func relations(for item: DMWorkItem) async throws -> [WorkRelation] { try await stock.relations(for: item) }
     func attachments(for item: DMWorkItem) async throws -> [WorkAttachment] { try await stock.attachments(for: item) }

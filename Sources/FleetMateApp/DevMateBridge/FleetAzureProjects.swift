@@ -18,13 +18,14 @@ struct FleetAzureProjects: ProjectsProvider {
         let cli = AzureCLI(organization: services.devOpsOrganizationURL, executable: nil,
                            tokenProvider: { try services.azureToken() })
         var stock = AzureProjectsProvider(cli: cli, projects: projects, teams: .all)
-        // FleetMate offers only boards whose columns map states, and reads
-        // the 500 most recently changed items.
+        // FleetMate offers only boards whose columns map states, and shows
+        // the most recently changed items first while the rest arrive.
         stock.onlyBoardsWithStateMappings = true
         stock.listLimit = FleetAzureProjects.listLimit
         self.stock = stock
     }
 
+    /// How many items a list shows first. Every other one follows, page by page.
     static let listLimit = 500
 
     var vocabulary: ProjectsVocabulary { stock.vocabulary }
@@ -40,6 +41,9 @@ struct FleetAzureProjects: ProjectsProvider {
     func laneProvider(for item: DMWorkItem) -> LaneItemProvider? { stock.laneProvider(for: item) }
     func items(in container: String) async throws -> [DMWorkItem] { try await stock.items(in: container) }
     func item(container: String, number: Int) async throws -> DMWorkItem { try await stock.item(container: container, number: number) }
+    func items(numbered numbers: [Int], in container: String) async throws -> [DMWorkItem] {
+        try await stock.items(numbered: numbers, in: container)
+    }
     func links(for item: DMWorkItem) async throws -> [WorkLink] { try await stock.links(for: item) }
     func metadata(for container: String) async throws -> WorkMetadata { try await stock.metadata(for: container) }
     func create(_ draft: WorkItemDraft) async throws -> Int? { try await stock.create(draft) }
@@ -71,6 +75,10 @@ struct FleetAzureProjects: ProjectsProvider {
         try await stock.items(in: container, options: options)
     }
     func allItems(options: WorkListOptions) async throws -> WorkListResult { try await stock.allItems(options: options) }
+    func pages(of scope: WorkListScope, options: WorkListOptions) -> WorkListPages { stock.pages(of: scope, options: options) }
+    /// The Map reads a whole branch, and what waits for what, in one request each.
+    func descendants(of item: DMWorkItem) async throws -> [DMWorkItem]? { try await stock.descendants(of: item) }
+    func dependencies() async throws -> WorkDependencies { try await stock.dependencies() }
     func fieldSchema(for item: DMWorkItem) async throws -> [WorkFieldDescriptor] { try await stock.fieldSchema(for: item) }
     func relations(for item: DMWorkItem) async throws -> [WorkRelation] { try await stock.relations(for: item) }
     func attachments(for item: DMWorkItem) async throws -> [WorkAttachment] { try await stock.attachments(for: item) }
@@ -103,7 +111,11 @@ struct FleetAzureProjects: ProjectsProvider {
 
     func apply(_ change: WorkItemChange, to item: DMWorkItem) async throws {
         let operations = FleetWorkItemPatch.operations(change, current: item, workflow: stock.workflow)
-        try await services.devOps.patchWorkItem(id: item.number, operations: operations)
+        do {
+            try await services.devOps.patchWorkItem(id: item.number, operations: operations)
+        } catch where change.ifRevision != nil && FleetWorkItemPatch.isRevisionRefusal(error) {
+            throw WorkItemChangedError()
+        }
     }
 
     /// Azure DevOps has no delete for a person's work item: it is set to
@@ -199,7 +211,17 @@ enum FleetWorkItemPatch {
         for (key, value) in change.setFields.sorted(by: { $0.key < $1.key }) {
             operations += fieldOperations(key, value)
         }
+        // The server applies nothing when the item has moved past this version.
+        if let revision = change.ifRevision, !operations.isEmpty {
+            operations.insert(["op": "test", "path": "/rev", "value": revision], at: 0)
+        }
         return operations
+    }
+
+    /// Whether a save was refused because someone else changed the item first.
+    static func isRevisionRefusal(_ error: Error) -> Bool {
+        guard case AzDevOpsError.httpError(let code, let message) = error else { return false }
+        return code == 412 || message.contains("VS403351") || message.contains("changed by someone else") || message.contains("/rev")
     }
 }
 

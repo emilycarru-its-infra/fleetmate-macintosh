@@ -335,6 +335,37 @@ final class LedgineInventoryTests: XCTestCase {
         XCTAssertEqual(fake.calls.first?.query["limit"], ["500"])
     }
 
+    func testTheInventoryTabAsksLedgineForItsClassesOnly() async throws {
+        let fake = FakeTransport()
+        fake.answer = { call in
+            guard call.path == "items" else {
+                return Self.json([["id": "c-laptop", "name": "Laptop"], ["id": "c-port", "name": "Network port"],
+                                  ["id": "c-display", "name": "Display"], ["id": "c-tablet", "name": "Graphics Tablet"],
+                                  ["id": "c-lower", "name": "desktop"], ["id": "c-desktop", "name": "Desktop"],
+                                  ["id": "c-laptop-2", "name": "Laptop"]])
+            }
+            let offset = Int(call.query["offset"]?.first ?? "0") ?? 0
+            return Self.json((0..<(offset == 0 ? LedgineInventoryService.pageSize : 2)).map { Self.item(number: offset + $0 + 1) })
+        }
+        let assets = try await LedgineInventoryService(config: ledgineConfig(), transport: fake).fetchInventoryAssets()
+        XCTAssertEqual(assets.count, LedgineInventoryService.pageSize + 2)
+        XCTAssertEqual(fake.calls.map(\.path), ["classes", "items", "items"])
+        for call in fake.calls.dropFirst() {
+            XCTAssertEqual(call.query["class"], ["c-laptop", "c-display", "c-desktop", "c-laptop-2"])
+        }
+    }
+
+    func testTheInventoryTabNeverFallsBackToEveryAsset() async {
+        let fake = FakeTransport()
+        fake.answer = { _ in Self.json([["id": "c-port", "name": "Network port"]]) }
+        do {
+            _ = try await LedgineInventoryService(config: ledgineConfig(), transport: fake).fetchInventoryAssets()
+            XCTFail("No class matched, yet assets were returned")
+        } catch {
+            XCTAssertEqual(fake.calls.map(\.path), ["classes"], "Items were never requested")
+        }
+    }
+
     func testLookupByTagAndMissingSerial() async throws {
         let fake = FakeTransport()
         fake.answer = { call in
@@ -408,6 +439,29 @@ final class LedgineInventoryTests: XCTestCase {
         XCTAssertNil(asset.manufacturer)
         XCTAssertNil(asset.serial)
         XCTAssertEqual(asset.statusLabel?.statusMeta, "deployable")
+    }
+
+    func testAnythingCheckedOutIsDeployedAsInSnipe() throws {
+        var item = Self.item(number: 4)
+        item["assignee"] = NSNull()
+        item["status"] = ["name": "Active", "stage": "in_stock"]
+        let loans: [([String: Any], String, String)] = [
+            (["person": ["name": "Example Person"]], "Example Person", "user"),
+            (["person": NSNull(), "location": ["name": "Room 101"]], "Room 101", "location"),
+            (["location": NSNull(), "target_item": ["asset_tag": "EXAMPLE-002"]], "EXAMPLE-002", "asset"),
+        ]
+        for (loan, name, type) in loans {
+            item["open_loan"] = loan
+            let asset = try XCTUnwrap(LedgineAssetMapping.asset(from: item))
+            XCTAssertEqual(asset.assignedTo?.name, name)
+            XCTAssertEqual(asset.assignedTo?.type, type)
+            XCTAssertEqual(asset.statusLabel?.statusMeta, "deployed")
+            XCTAssertEqual(asset.statusLabel?.name, "Active", "The status keeps its own name")
+        }
+        item["open_loan"] = NSNull()
+        let free = try XCTUnwrap(LedgineAssetMapping.asset(from: item))
+        XCTAssertNil(free.assignedTo)
+        XCTAssertEqual(free.statusLabel?.statusMeta, "deployable")
     }
 
     func testItemWithoutANumberIsSkipped() {

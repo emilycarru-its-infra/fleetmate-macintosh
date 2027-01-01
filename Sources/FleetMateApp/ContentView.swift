@@ -303,8 +303,7 @@ struct ContentView: View {
         appState.writeAgentContext()
     }
 
-    /// The agent symbol where the system has it (macOS 15.1 and later),
-    /// sparkles before that.
+    /// The one symbol for every button that asks an agent, the same in every app.
     static let agentSymbol = AgentsToolbar.agentSymbol
 
     @ViewBuilder

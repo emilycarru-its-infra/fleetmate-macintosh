@@ -549,6 +549,28 @@ public actor GitHubPullRequestService {
         )
     }
 
+    /// Whether `branch` still holds `sha`, the commit a pull request was
+    /// compared with. A force push that dropped it answers false. GitHub's own
+    /// record of the base commit does not follow the branch, so the branch
+    /// itself is compared, and never from the cache.
+    public func branch(_ branch: String, holds sha: String, owner: String, repo: String) async throws -> Bool {
+        let data = try await client.executeREST(path: Self.comparePath(owner: owner, repo: repo, sha: sha, branch: branch),
+                                                useCache: false)
+        return Self.holdsBase(compareStatus: try JSONDecoder().decode(RestCompare.self, from: data).status)
+    }
+
+    private struct RestCompare: Decodable { let status: String }
+
+    static func comparePath(owner: String, repo: String, sha: String, branch: String) -> String {
+        let allowed = CharacterSet(charactersIn: "-._~/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        let name = branch.addingPercentEncoding(withAllowedCharacters: allowed) ?? branch
+        return "/repos/\(owner)/\(repo)/compare/\(sha)...\(name)?per_page=1"
+    }
+
+    /// The branch moved on from the commit, or is at it. "behind" and
+    /// "diverged" mean the commit is no longer in its history.
+    static func holdsBase(compareStatus: String) -> Bool { compareStatus == "ahead" || compareStatus == "identical" }
+
     /// Merges the pull request. With `headSHA`, GitHub refuses the merge if
     /// the head has moved since it was read.
     public func merge(owner: String, repo: String, number: Int, method: PullRequestMergeMethod,

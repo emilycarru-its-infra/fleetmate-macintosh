@@ -56,6 +56,24 @@ public final class LedgineInventoryService: InventoryAssetSource, @unchecked Sen
         LedgineAssetMapping.assets(from: try await allPages("items"))
     }
 
+    /// Items are filtered by class id, so the names are looked up first. A
+    /// class can exist in several domains; every one with the name counts.
+    /// With no match this throws: a request without the filter would list
+    /// every asset Ledgine holds.
+    public func fetchInventoryAssets() async throws -> [SnipeAsset] {
+        let ids = try await allPages("classes").compactMap { row -> String? in
+            guard let name = LedgineAssetMapping.string(row["name"]), InventoryScope.classNames.contains(name) else { return nil }
+            return LedgineAssetMapping.string(row["id"])
+        }
+        guard !ids.isEmpty else {
+            throw InventoryApiError.rejected(
+                body: "no class is named \(InventoryScope.classNames.sorted().joined(separator: ", "))")
+        }
+        return LedgineAssetMapping.assets(from: try await allPages("items", query: ids.map {
+            URLQueryItem(name: "class", value: $0)
+        }))
+    }
+
     public func fetchAsset(id: Int) async throws -> SnipeAsset? {
         guard let item = try await object("items/\(id)") else { return nil }
         return LedgineAssetMapping.asset(from: item)

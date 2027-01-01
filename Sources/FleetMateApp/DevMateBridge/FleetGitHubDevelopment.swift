@@ -192,9 +192,10 @@ struct FleetGitHubDevelopment: DevelopmentProvider {
         return result
     }
 
-    /// Re-reads the pull request and refuses when its head moved or it now
-    /// merges into another branch, the guarantee DevMate's actions rely on.
-    private func verify(owner: String, name: String, number: Int, headSHA: String, baseRef: String) throws {
+    /// Re-reads the pull request and refuses when its head moved, it now
+    /// merges into another branch, or that branch was rewritten since, the
+    /// guarantee DevMate's actions rely on.
+    private func verify(owner: String, name: String, number: Int, headSHA: String, baseRef: String, baseSHA: String?) throws {
         let service = pulls
         let current = try FleetBlocking.run { try await service.getPullRequestDetail(owner: owner, repo: name, number: number) }
         if let head = current.headSHA, !headSHA.isEmpty, head != headSHA {
@@ -203,6 +204,14 @@ struct FleetGitHubDevelopment: DevelopmentProvider {
         if let base = current.baseRef, !baseRef.isEmpty, base != baseRef {
             throw FleetDevError("The pull request now merges into \(base). Look again before acting.")
         }
+        guard let baseSHA else { return }
+        let branch = baseRef.isEmpty ? current.baseRef ?? "" : baseRef
+        guard !baseSHA.isEmpty, !branch.isEmpty else {
+            throw FleetDevError("The commit this pull request was compared with could not be read, so nothing was sent. Read it again.")
+        }
+        guard try FleetBlocking.run({ try await service.branch(branch, holds: baseSHA, owner: owner, repo: name) }) else {
+            throw FleetDevError("\(branch) was rewritten since the pull request was read, so nothing was sent. Read it again.")
+        }
     }
 
     func perform(_ action: DevPullAction, on pull: DevPullRequest, in repo: DevRepo) throws {
@@ -210,11 +219,11 @@ struct FleetGitHubDevelopment: DevelopmentProvider {
         let service = pulls
         let number = pull.number
         switch action {
-        case .approve(let head, let base):
-            try verify(owner: owner, name: name, number: number, headSHA: head, baseRef: base)
+        case .approve(let head, let base, let baseSHA):
+            try verify(owner: owner, name: name, number: number, headSHA: head, baseRef: base, baseSHA: baseSHA)
             try FleetBlocking.run { try await service.approve(owner: owner, repo: name, number: number) }
-        case .requestChanges(let body, let head, let base):
-            try verify(owner: owner, name: name, number: number, headSHA: head, baseRef: base)
+        case .requestChanges(let body, let head, let base, let baseSHA):
+            try verify(owner: owner, name: name, number: number, headSHA: head, baseRef: base, baseSHA: baseSHA)
             try FleetBlocking.run { try await service.requestChanges(owner: owner, repo: name, number: number, body: body) }
         case .comment(let body):
             try FleetBlocking.run { try await service.comment(owner: owner, repo: name, number: number, body: body) }
@@ -222,8 +231,8 @@ struct FleetGitHubDevelopment: DevelopmentProvider {
             try FleetBlocking.run { try await service.setReady(owner: owner, repo: name, number: number, ready: true) }
         case .convertToDraft:
             try FleetBlocking.run { try await service.setReady(owner: owner, repo: name, number: number, ready: false) }
-        case .merge(let method, let head, let base):
-            try verify(owner: owner, name: name, number: number, headSHA: head, baseRef: base)
+        case .merge(let method, let head, let base, let baseSHA):
+            try verify(owner: owner, name: name, number: number, headSHA: head, baseRef: base, baseSHA: baseSHA)
             let mapped: PullRequestMergeMethod
             switch method {
             case .squash: mapped = .squash

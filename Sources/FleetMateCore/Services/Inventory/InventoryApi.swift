@@ -37,6 +37,40 @@ public enum InventoryBackend: String, CaseIterable, Sendable {
     }
 }
 
+/// What a wipe says when `--location` or `--model` took its targets from
+/// Snipe-IT, and whether the run stops.
+///
+/// Snipe-IT answers reads while it is read-only or no longer updated, so a
+/// device that moved rooms or changed model since still comes back under the
+/// old one, and one that arrived since is missing. Nothing in the answer says
+/// so, and the mistake here is a wiped machine.
+public struct SnipeTargetListCheck: Equatable, Sendable {
+    public let lines: [String]
+    public let refused: Bool
+
+    /// Nil when the targets did not come from Snipe-IT: serials given by hand
+    /// or by file, and every Ledgine run, are untouched.
+    public static func check(backend: InventoryBackend, fromInventory: Bool,
+                             confirm: Bool, accepted: Bool) -> SnipeTargetListCheck? {
+        guard fromInventory, backend == .snipe else { return nil }
+        var lines = ["Warning: these targets were read from Snipe-IT. If Snipe-IT is read-only or no longer kept up to date, devices that moved since are listed in the wrong place and newer ones are missing."]
+        let refused = confirm && !accepted
+        if refused {
+            lines.append("Nothing was changed. Read the list in a dry run, then add --accept-snipe-list to act on it, or give the serials themselves.")
+        }
+        return SnipeTargetListCheck(lines: lines, refused: refused)
+    }
+
+    /// The same check for the backend the targets are really read from. An
+    /// unreadable `inventory_backend` value falls back to Snipe-IT there, so
+    /// it must be held back here as well.
+    public static func check(config: FleetMateConfig, fromInventory: Bool,
+                             confirm: Bool, accepted: Bool) -> SnipeTargetListCheck? {
+        check(backend: config.selectedInventoryBackend, fromInventory: fromInventory,
+              confirm: confirm, accepted: accepted)
+    }
+}
+
 public enum InventoryApiError: LocalizedError {
     case unknownBackend(String)
     case notConfigured(InventoryBackend, String)

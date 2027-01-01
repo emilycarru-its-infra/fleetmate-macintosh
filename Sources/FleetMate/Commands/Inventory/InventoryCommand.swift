@@ -158,9 +158,6 @@ struct InventoryArguments: ParsableArguments {
                 throw ValidationError("Unknown operation '\(group) \(name)'. See fleetmate inventory --help.")
             }
             guard let route = known.route(for: selected) else {
-                if selected == .ledgine, (group, name) == ("store", "shipment") {
-                    throw ValidationError("Ledgine records a shipment on the vendor's order. Use 'orders shipment' with the vendor_order_id that 'store order show' gives.")
-                }
                 throw ValidationError("\(selected.displayName) has no '\(group) \(name)'. Use the api operation, or see fleetmate inventory operations.")
             }
             (method, template) = route

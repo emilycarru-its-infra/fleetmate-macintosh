@@ -108,7 +108,11 @@ struct FleetAzureProjects: ProjectsProvider {
 
     func apply(_ change: WorkItemChange, to item: DMWorkItem) async throws {
         let operations = FleetWorkItemPatch.operations(change, current: item, workflow: stock.workflow)
-        try await services.devOps.patchWorkItem(id: item.number, operations: operations)
+        do {
+            try await services.devOps.patchWorkItem(id: item.number, operations: operations)
+        } catch where change.ifRevision != nil && FleetWorkItemPatch.isRevisionRefusal(error) {
+            throw WorkItemChangedError()
+        }
     }
 
     /// Azure DevOps has no delete for a person's work item: it is set to
@@ -204,7 +208,17 @@ enum FleetWorkItemPatch {
         for (key, value) in change.setFields.sorted(by: { $0.key < $1.key }) {
             operations += fieldOperations(key, value)
         }
+        // The server applies nothing when the item has moved past this version.
+        if let revision = change.ifRevision, !operations.isEmpty {
+            operations.insert(["op": "test", "path": "/rev", "value": revision], at: 0)
+        }
         return operations
+    }
+
+    /// Whether a save was refused because someone else changed the item first.
+    static func isRevisionRefusal(_ error: Error) -> Bool {
+        guard case AzDevOpsError.httpError(let code, let message) = error else { return false }
+        return code == 412 || message.contains("VS403351") || message.contains("changed by someone else") || message.contains("/rev")
     }
 }
 

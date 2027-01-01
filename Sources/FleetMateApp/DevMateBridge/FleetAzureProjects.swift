@@ -41,6 +41,9 @@ struct FleetAzureProjects: ProjectsProvider {
     func laneProvider(for item: DMWorkItem) -> LaneItemProvider? { stock.laneProvider(for: item) }
     func items(in container: String) async throws -> [DMWorkItem] { try await stock.items(in: container) }
     func item(container: String, number: Int) async throws -> DMWorkItem { try await stock.item(container: container, number: number) }
+    func items(numbered numbers: [Int], in container: String) async throws -> [DMWorkItem] {
+        try await stock.items(numbered: numbers, in: container)
+    }
     func links(for item: DMWorkItem) async throws -> [WorkLink] { try await stock.links(for: item) }
     func metadata(for container: String) async throws -> WorkMetadata { try await stock.metadata(for: container) }
     func create(_ draft: WorkItemDraft) async throws -> Int? { try await stock.create(draft) }

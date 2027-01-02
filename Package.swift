@@ -29,10 +29,10 @@ let package = Package(
         // The agent terminal: lane sidebar, terminals, status feed and dock.
         // Pinned to a commit on AgentsMate's main. A pin pull
         // request moves it and DevMate's together.
-        .package(url: "https://github.com/focusedsystems/agentsmate.git", revision: "77643b42fa0e134320923357c6d187d57709b7b8"),
+        .package(url: "https://github.com/focusedsystems/agentsmate.git", revision: "7002444ecc05e2f2b0fd4d1f4b9d9a01bb9def65"),
         // The run view: stages, jobs and steps with the selected step's log,
         // and the approval card. Pinned to a commit on DevMate's main.
-        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "49450c2ff2ce97df8f45216a3a07f3f3e587b42d"),
+        .package(url: "https://github.com/focusedsystems/devmate.git", revision: "8de7a59babb799fb66bed5e6524db33731146db4"),
         // The Reporting tab is the ReportMate app's own dashboard. Pinned to a
         // commit on ReportMate's main; reportmate-sync.yml moves this revision
         // whenever ReportMate's main moves and FleetMate still builds and tests.
